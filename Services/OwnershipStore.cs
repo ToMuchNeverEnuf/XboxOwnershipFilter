@@ -75,6 +75,13 @@ namespace XboxOwnershipFilter.Services
 
             State.NeverExclude = new HashSet<string>(
                 State.NeverExclude ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
+
+            if (State.Detected == null)
+            {
+                State.Detected = new OwnershipSet();
+            }
+
+            State.Detected.Normalize();
         }
 
         private void TryBackupCorruptFile()

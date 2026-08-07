@@ -15,6 +15,7 @@ namespace XboxOwnershipFilter.Settings
         private bool runOnLibraryUpdate = true;
         private bool confirmBeforeExclude = true;
         private bool hasCompletedFirstRun = false;
+        private bool useAutoDetection = false;
 
         /// <summary>
         /// Games you own with a PC build. Usually left alone.
@@ -56,6 +57,13 @@ namespace XboxOwnershipFilter.Settings
         public bool ConfirmBeforeExclude { get => confirmBeforeExclude; set => SetValue(ref confirmBeforeExclude, value); }
 
         public bool HasCompletedFirstRun { get => hasCompletedFirstRun; set => SetValue(ref hasCompletedFirstRun, value); }
+
+        /// <summary>
+        /// Whether the cached detection result counts toward ownership. Off by default: the
+        /// user should opt in before an external service starts influencing what their
+        /// library shows.
+        /// </summary>
+        public bool UseAutoDetection { get => useAutoDetection; set => SetValue(ref useAutoDetection, value); }
 
 
     }

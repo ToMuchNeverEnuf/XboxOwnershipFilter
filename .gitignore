@@ -1,4 +1,7 @@
 bin/
 obj/
-*.user
+.vs/
 packages/
+*.user
+*.suo
+*.zip

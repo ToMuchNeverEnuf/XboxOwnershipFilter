@@ -21,8 +21,9 @@ namespace XboxOwnershipFilter
         private readonly FilterSettingsViewModel settingsViewModel;
         private readonly OwnershipStore store;
         private readonly LibraryFilterService filterService;
+        private readonly XboxStoreClient storeClient;
 
-        public override Guid Id { get; } = Guid.Parse("5c1e77b0-3a9f-4e2d-b6c4-8f01d2a7e3b5");
+        public override Guid Id { get; } = Guid.Parse("9f2c1a44-6b3d-4c8e-a1f7-2d5e8b0c3a91");
 
         public XboxOwnershipFilterPlugin(IPlayniteAPI api) : base(api)
         {
@@ -31,6 +32,7 @@ namespace XboxOwnershipFilter
             store = new OwnershipStore(GetPluginUserDataPath());
             settingsViewModel = new FilterSettingsViewModel(this);
             filterService = new LibraryFilterService(api, store, () => settingsViewModel.Settings);
+            storeClient = new XboxStoreClient(api);
         }
 
         public override void OnLibraryUpdated(OnLibraryUpdatedEventArgs args)
@@ -79,6 +81,13 @@ namespace XboxOwnershipFilter
                 MenuSection = "@",
                 Description = "Xbox Ownership Filter",
                 Action = _ => OpenManager()
+            };
+
+            yield return new MainMenuItem
+            {
+                MenuSection = "@",
+                Description = "Xbox Ownership Filter: detect owned games",
+                Action = _ => RunDetection()
             };
         }
 
@@ -147,6 +156,84 @@ namespace XboxOwnershipFilter
             window.Owner = PlayniteApi.Dialogs.GetCurrentAppWindow();
             window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner;
             window.ShowDialog();
+        }
+
+        /// <summary>
+        /// Signs in if needed, then pulls the entitlement list and caches it. Runs on a
+        /// background thread behind Playnite's progress dialog, because paging through
+        /// entitlements and resolving the catalog takes several seconds.
+        /// </summary>
+        public void RunDetection()
+        {
+            if (!storeClient.HasTicket && !storeClient.Login(silentOnly: false))
+            {
+                PlayniteApi.Dialogs.ShowErrorMessage(
+                    "Sign-in did not complete, so nothing was detected.",
+                    "Xbox Ownership Filter");
+                return;
+            }
+
+            OwnershipSet detected = null;
+            Exception failure = null;
+
+            PlayniteApi.Dialogs.ActivateGlobalProgress(progress =>
+            {
+                try
+                {
+                    progress.Text = "Contacting Microsoft Store services...";
+                    detected = storeClient
+                        .GetOwnedAsync(text => progress.Text = text)
+                        .GetAwaiter()
+                        .GetResult();
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+            },
+            new GlobalProgressOptions("Detecting owned Xbox games", false) { IsIndeterminate = true });
+
+            if (failure != null)
+            {
+                logger.Error(failure, "Detection failed.");
+
+                // The ticket may simply have expired; drop it so the next attempt signs in again.
+                storeClient.ClearTicket();
+
+                PlayniteApi.Dialogs.ShowErrorMessage(
+                    $"Detection failed: {failure.Message}\n\nSee playnite.log for details.",
+                    "Xbox Ownership Filter");
+                return;
+            }
+
+            filterService.SaveDetection(detected);
+
+            var settings = settingsViewModel.Settings;
+            var alreadyOn = settings.UseAutoDetection;
+
+            var summary =
+                $"Detected {detected.ExactGameIds.Count} PC title(s) and "
+                + $"{detected.ConsoleTitleIds.Count} console title(s) you own.\n\n"
+                + "Your manual ticks are untouched. Detection only ever adds to the owned set, "
+                + "never removes from it.";
+
+            if (!alreadyOn)
+            {
+                var answer = PlayniteApi.Dialogs.ShowMessage(
+                    summary + "\n\nStart counting these toward ownership?",
+                    "Detection complete",
+                    System.Windows.MessageBoxButton.YesNo);
+
+                if (answer == System.Windows.MessageBoxResult.Yes)
+                {
+                    settings.UseAutoDetection = true;
+                    SavePluginSettings(settings);
+                }
+            }
+            else
+            {
+                PlayniteApi.Dialogs.ShowMessage(summary, "Detection complete");
+            }
         }
 
         public void ShowDryRun()

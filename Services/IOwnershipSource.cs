@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+using XboxOwnershipFilter.Models;
 
 namespace XboxOwnershipFilter.Services
 {
@@ -22,10 +22,11 @@ namespace XboxOwnershipFilter.Services
         bool IsAvailable { get; }
 
         /// <summary>
-        /// Returns owned GameIds, or null if the lookup failed. Null and empty mean very
+        /// Returns the owned set, or null if the lookup failed. Null and empty mean very
         /// different things here: null is "no answer, do nothing", empty is "genuinely owns
-        /// nothing". Callers must treat null as abort.
+        /// nothing". Callers must treat null as abort, or a single failed lookup would hide
+        /// the user's entire library.
         /// </summary>
-        HashSet<string> GetOwnedGameIds();
+        OwnershipSet GetOwnedGameIds();
     }
 }

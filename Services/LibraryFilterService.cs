@@ -61,9 +61,9 @@ namespace XboxOwnershipFilter.Services
             return game.GameId?.StartsWith("CONSOLE_", StringComparison.OrdinalIgnoreCase) == true;
         }
 
-        public static PlayabilityCategory Classify(Game game, HashSet<string> owned)
+        public static PlayabilityCategory Classify(Game game, OwnershipSet owned)
         {
-            if (string.IsNullOrEmpty(game.GameId) || !owned.Contains(game.GameId))
+            if (string.IsNullOrEmpty(game.GameId) || owned == null || !owned.Matches(game.GameId))
             {
                 return PlayabilityCategory.NotOwned;
             }
@@ -84,7 +84,7 @@ namespace XboxOwnershipFilter.Services
             var settings = getSettings();
             var result = new FilterResult { WasDryRun = dryRun };
 
-            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var owned = new OwnershipSet();
             foreach (var source in BuildSources())
             {
                 if (!source.IsAvailable)
@@ -191,11 +191,18 @@ namespace XboxOwnershipFilter.Services
             return result;
         }
 
+        /// <summary>
+        /// Detection first, manual list last. Both are unioned, so ordering does not change
+        /// the outcome, but the intent is worth recording: the manual list is the override
+        /// layer and nothing the API says can remove an entry from it.
+        /// </summary>
         private List<IOwnershipSource> BuildSources()
         {
-            // v1.0: manual only. v1.1 inserts an entitlement-backed source ahead of this
-            // one; the manual list stays as the final override layer.
-            return new List<IOwnershipSource> { new ManualOwnershipSource(store) };
+            return new List<IOwnershipSource>
+            {
+                new EntitlementOwnershipSource(store, () => getSettings().UseAutoDetection),
+                new ManualOwnershipSource(store),
+            };
         }
 
         /// <summary>
@@ -498,6 +505,24 @@ namespace XboxOwnershipFilter.Services
             }
 
             return updated.Count;
+        }
+
+        /// <summary>
+        /// Records a detection result. Purely additive: this never touches the manual list.
+        /// </summary>
+        public void SaveDetection(OwnershipSet detected)
+        {
+            if (detected == null)
+            {
+                return;
+            }
+
+            store.State.Detected = detected;
+            store.State.LastDetectionUtc = DateTime.UtcNow;
+            store.Save();
+
+            logger.Info($"Detection saved: {detected.ExactGameIds.Count} package family name(s), "
+                        + $"{detected.ConsoleTitleIds.Count} console title id(s).");
         }
 
         private Tag GetOrCreateTag(bool createIfMissing)

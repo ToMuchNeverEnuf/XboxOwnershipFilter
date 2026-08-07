@@ -47,6 +47,14 @@ namespace XboxOwnershipFilter.Models
         /// restoring an excluded game does not force a claim of ownership.
         /// </summary>
         public HashSet<string> NeverExclude { get; set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Last successful automatic detection result. Cached so that library updates read
+        /// from disk instead of hitting Microsoft's services on every refresh.
+        /// </summary>
+        public OwnershipSet Detected { get; set; } = new OwnershipSet();
+
+        public DateTime LastDetectionUtc { get; set; } = DateTime.MinValue;
     }
 
     /// <summary>
