@@ -22,7 +22,7 @@ namespace XboxOwnershipFilter
         private readonly OwnershipStore store;
         private readonly LibraryFilterService filterService;
 
-        public override Guid Id { get; } = Guid.Parse("9f2c1a44-6b3d-4c8e-a1f7-2d5e8b0c3a91");
+        public override Guid Id { get; } = Guid.Parse("5c1e77b0-3a9f-4e2d-b6c4-8f01d2a7e3b5");
 
         public XboxOwnershipFilterPlugin(IPlayniteAPI api) : base(api)
         {
