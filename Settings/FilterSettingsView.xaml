@@ -1,0 +1,43 @@
+<UserControl x:Class="XboxOwnershipFilter.Settings.FilterSettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             mc:Ignorable="d"
+             d:DesignHeight="520" d:DesignWidth="640">
+    <UserControl.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="12">
+
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,12"
+                       Text="This plugin only ever modifies entries belonging to Playnite's built-in Xbox library. Entries from Steam, GOG, Epic, Humble, Ubisoft, Battle.net, itch, and every other library are never read or written." />
+
+            <TextBlock TextWrapping="Wrap" Margin="0,0,0,8"
+                       Text="Actions are chosen per playability category in the manager window, which is also where you mark games as owned." />
+
+            <TextBlock Text="Tag name:" Margin="0,0,0,4" />
+            <TextBox Text="{Binding Settings.TagName, UpdateSourceTrigger=PropertyChanged}"
+                     Margin="0,0,0,12" />
+
+            <CheckBox Content="Run automatically after every library update"
+                      IsChecked="{Binding Settings.RunOnLibraryUpdate}"
+                      Margin="0,0,0,6" />
+
+            <CheckBox Content="Ask for confirmation before excluding games"
+                      IsChecked="{Binding Settings.ConfirmBeforeExclude}"
+                      Margin="0,0,0,16" />
+
+            <Separator Margin="0,0,0,12" />
+
+            <Button Content="Open manager" HorizontalAlignment="Left" Padding="10,4"
+                    Command="{Binding OpenManagerCommand}" />
+
+            <TextBlock TextWrapping="Wrap" Margin="0,12,0,0" Opacity="0.75"
+                       Text="Choosing the action, previewing, and applying all happen in the manager window." />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

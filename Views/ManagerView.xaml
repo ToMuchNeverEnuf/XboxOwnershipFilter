@@ -1,0 +1,296 @@
+<UserControl x:Class="XboxOwnershipFilter.Views.ManagerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             mc:Ignorable="d"
+             d:DesignHeight="680" d:DesignWidth="900">
+
+    <UserControl.Resources>
+        <!-- Playnite themes do not apply an implicit TextBlock style, so text in a
+             plugin window falls back to black and disappears on dark themes. Binding
+             to the theme's own TextBrush makes it correct on every theme. -->
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style x:Key="DimText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrushDarker}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <!-- Single-click checkbox. DataGridCheckBoxColumn needs one click to focus the
+             cell and a second to toggle; a template column responds to the first. -->
+        <Style x:Key="CellCheck" TargetType="CheckBox">
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="{Binding SummaryText}" Margin="0,0,0,10" />
+
+        <!-- Action selector lives here as well as in Playnite's settings page, because
+             this window is where people actually are when they need it. -->
+        <Border Grid.Row="1" Margin="0,0,0,10" Padding="10"
+                Background="{DynamicResource ControlBackgroundBrush}"
+                BorderBrush="{DynamicResource NormalBorderBrush}" BorderThickness="1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,8"
+                           Style="{StaticResource DimText}" Text="{Binding CategoryHint}" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,4"
+                           Text="Owned, PC build exists:" />
+                <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,0,0,4"
+                          ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding OwnedPcChoice}" />
+
+                <TextBlock Grid.Row="2" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,4"
+                           Text="Owned, console only:" />
+                <ComboBox Grid.Row="2" Grid.Column="1" Margin="0,0,0,4"
+                          ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding OwnedConsoleChoice}" />
+
+                <TextBlock Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0"
+                           Text="Not owned (Game Pass):" />
+                <ComboBox Grid.Row="3" Grid.Column="1"
+                          ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding NotOwnedChoice}" />
+
+                <TextBlock Grid.Row="4" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                           Style="{StaticResource DimText}"
+                           Text="Console-only titles cannot be installed here but remain playable on a console. Cloud streaming eligibility is not exposed by any Xbox or Store API, so it is not a separate category." />
+
+                <TextBlock Grid.Row="5" Grid.ColumnSpan="2" Margin="0,8,0,0" TextWrapping="Wrap"
+                           FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}"
+                           Text="{Binding ActionWarning}" />
+            </Grid>
+        </Border>
+
+        <TabControl Grid.Row="2">
+
+            <TabItem Header="Xbox library">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Style="{StaticResource DimText}" Margin="0,0,0,8"
+                               Text="Tick every game you actually own on Xbox or the Microsoft Store. Sorted by playtime descending. Clicking a row toggles its checkbox." />
+
+                    <DockPanel Grid.Row="1" Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="None" Padding="8,3" Margin="4,0,0,0"
+                                Command="{Binding SelectNoneVisibleCommand}" />
+                        <Button DockPanel.Dock="Right" Content="All shown" Padding="8,3" Margin="4,0,0,0"
+                                Command="{Binding SelectAllVisibleCommand}" />
+                        <Button DockPanel.Dock="Right" Content="Played 1h+" Padding="8,3" Margin="4,0,0,0"
+                                Command="{Binding SelectPlayedCommand}" />
+                        <TextBox Text="{Binding LibrarySearch, UpdateSourceTrigger=PropertyChanged, Delay=200}" />
+                    </DockPanel>
+
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleGames}"
+                              AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True"
+                              HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                              SelectionMode="Single"
+                              VirtualizingPanel.IsVirtualizing="True"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              EnableRowVirtualization="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Owned" Width="60" SortMemberPath="IsOwned">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox Style="{StaticResource CellCheck}"
+                                                  IsChecked="{Binding IsOwned, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
+                            <DataGridTextColumn Header="Category" Width="95" Binding="{Binding CategoryLabel}" />
+                            <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Owned">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Style="{StaticResource DimText}" Margin="0,0,0,8"
+                               Text="Everything currently marked as owned. Untick anything you only had through Game Pass and it goes back to being filtered on save." />
+
+                    <DockPanel Grid.Row="1" Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="Re-tick shown" Padding="8,3" Margin="4,0,0,0"
+                                Command="{Binding RemarkAllShownOwnedCommand}" />
+                        <Button DockPanel.Dock="Right" Content="Untick shown" Padding="8,3" Margin="4,0,0,0"
+                                Command="{Binding UnmarkAllShownOwnedCommand}" />
+                        <TextBox Text="{Binding OwnedSearch, UpdateSourceTrigger=PropertyChanged, Delay=200}" />
+                    </DockPanel>
+
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleOwned}"
+                              AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True"
+                              HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                              SelectionMode="Single"
+                              VirtualizingPanel.IsVirtualizing="True"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              EnableRowVirtualization="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Owned" Width="60" SortMemberPath="IsOwned">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox Style="{StaticResource CellCheck}"
+                                                  IsChecked="{Binding IsOwned, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
+                            <DataGridTextColumn Header="Category" Width="95" Binding="{Binding CategoryLabel}" />
+                            <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <TextBlock Grid.Row="3" Margin="0,8,0,0" Style="{StaticResource DimText}"
+                               Text="{Binding OwnedTabHint}" />
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Hidden games">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Style="{StaticResource DimText}" Margin="0,0,0,8"
+                               Text="Entries this plugin has hidden. Tick one as owned and hit Save to unhide it immediately. Games you hid yourself are not listed and are never touched." />
+
+                    <TextBox Grid.Row="1" Margin="0,0,0,8"
+                             Text="{Binding HiddenSearch, UpdateSourceTrigger=PropertyChanged, Delay=200}" />
+
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleHidden}"
+                              AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True"
+                              HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                              SelectionMode="Single"
+                              VirtualizingPanel.IsVirtualizing="True"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              EnableRowVirtualization="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Owned" Width="60" SortMemberPath="IsOwned">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox Style="{StaticResource CellCheck}"
+                                                  IsChecked="{Binding IsOwned, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
+                            <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <TabItem Header="Excluded games">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Style="{StaticResource DimText}" Margin="0,0,0,8"
+                               Text="Entries this plugin deleted and added to Playnite's import exclusion list. Restoring removes the exclusion and marks the game owned, so it returns on the next Xbox library refresh and stays. The playtime shown is held in reserve and written back onto the entry when it reappears." />
+
+                    <TextBox Grid.Row="1" Margin="0,0,0,8"
+                             Text="{Binding ExclusionSearch, UpdateSourceTrigger=PropertyChanged, Delay=200}" />
+
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleExclusions}"
+                              AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True"
+                              HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                              SelectionMode="Single"
+                              VirtualizingPanel.IsVirtualizing="True"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              EnableRowVirtualization="True">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Width="40">
+                                <DataGridTemplateColumn.HeaderTemplate>
+                                    <DataTemplate>
+                                        <!-- DataContext inside a header template is the column,
+                                             so reach the view model via the parent DataGrid. -->
+                                        <CheckBox HorizontalAlignment="Center" IsThreeState="True"
+                                                  ToolTip="Select or clear all"
+                                                  IsChecked="{Binding DataContext.AllExclusionsSelected,
+                                                              RelativeSource={RelativeSource AncestorType=DataGrid},
+                                                              Mode=TwoWay}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.HeaderTemplate>
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox Style="{StaticResource CellCheck}"
+                                                  IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
+                            <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
+                            <DataGridTextColumn Header="Excluded" Width="110" Binding="{Binding ExcludedOnDisplay}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <StackPanel Grid.Row="3" Margin="0,8,0,0">
+                        <DockPanel Margin="0,0,0,6">
+                            <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,10,0"
+                                       Text="On restore:" />
+                            <ComboBox ItemsSource="{Binding RestoreModes}"
+                                      SelectedItem="{Binding SelectedRestoreMode}" />
+                        </DockPanel>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Left" Padding="10,4"
+                                    Content="Restore selected" Command="{Binding RestoreSelectedCommand}" />
+                            <TextBlock VerticalAlignment="Center" Margin="10,0,0,0"
+                                       Style="{StaticResource DimText}"
+                                       Text="{Binding SelectedExclusionCount, StringFormat={}{0} selected}" />
+                        </DockPanel>
+                    </StackPanel>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <DockPanel Grid.Row="3" Margin="0,10,0,0">
+            <Button DockPanel.Dock="Left" Content="Preview changes" Padding="12,4"
+                    Command="{Binding PreviewCommand}" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Save and apply" Padding="16,4" Margin="0,0,8,0"
+                        Command="{Binding SaveCommand}"
+                        CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}" />
+                <Button Content="Cancel" Padding="16,4"
+                        Command="{Binding CancelCommand}"
+                        CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</UserControl>

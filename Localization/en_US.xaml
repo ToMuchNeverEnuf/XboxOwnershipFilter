@@ -1,0 +1,9 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <sys:String x:Key="LOCXofName">Xbox Ownership Filter</sys:String>
+    <sys:String x:Key="LOCXofMarkOwned">Mark as owned on Xbox</sys:String>
+    <sys:String x:Key="LOCXofManage">Manage owned games and exclusions</sys:String>
+    <sys:String x:Key="LOCXofPreview">Preview changes (no changes made)</sys:String>
+    <sys:String x:Key="LOCXofRunNow">Run filter now</sys:String>
+</ResourceDictionary>

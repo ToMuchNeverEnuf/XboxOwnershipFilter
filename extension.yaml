@@ -1,0 +1,10 @@
+Id: XboxOwnershipFilter_9f2c1a44-6b3d-4c8e-a1f7-2d5e8b0c3a91
+Name: Xbox Ownership Filter
+Author: Chris Gelinskey
+Version: 1.0.0
+Module: XboxOwnershipFilter.dll
+Type: GenericPlugin
+Icon: icon.png
+Links:
+  - Name: Source
+    Url: https://github.com/REPLACE_ME/XboxOwnershipFilter
