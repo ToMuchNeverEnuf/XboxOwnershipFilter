@@ -28,12 +28,19 @@ namespace XboxOwnershipFilter.Services
         private readonly IPlayniteAPI api;
         private readonly OwnershipStore store;
         private readonly Func<FilterSettings> getSettings;
+        private readonly AuditLog audit;
 
-        public LibraryFilterService(IPlayniteAPI api, OwnershipStore store, Func<FilterSettings> getSettings)
+        /// <summary>Set by callers so the audit log records what triggered a pass.</summary>
+        public string Trigger { get; set; }
+
+        public LibraryFilterService(IPlayniteAPI api, OwnershipStore store,
+            Func<FilterSettings> getSettings, AuditLog audit)
         {
             this.api = api;
             this.store = store;
             this.getSettings = getSettings;
+            this.audit = audit;
+            Trigger = "Unknown";
         }
 
         public List<Game> GetXboxGames()
@@ -115,6 +122,11 @@ namespace XboxOwnershipFilter.Services
             var toHide = new List<Game>();
             var toTag = new List<Game>();
             var toExclude = new List<Game>();
+            var auditRows = new List<AuditRow>();
+            var runId = AuditLog.NewRunId();
+
+            var manual = new ManualOwnershipSource(store).GetOwnedGameIds();
+            var detected = store.State.Detected ?? new OwnershipSet();
 
             foreach (var game in xboxGames)
             {
@@ -124,20 +136,37 @@ namespace XboxOwnershipFilter.Services
                 }
 
                 var category = Classify(game, owned);
+
+                var inManual = manual.Matches(game.GameId);
+                var inDetected = detected.Matches(game.GameId);
+                var ownedBy = inManual && inDetected ? "Both"
+                    : inManual ? "Manual"
+                    : inDetected ? "Detected"
+                    : "None";
                 result.CountByCategory[category] =
                     result.CountByCategory.TryGetValue(category, out var c) ? c + 1 : 1;
 
-                switch (settings.ActionFor(category))
+                var decided = settings.ActionFor(category);
+                var row = AuditRow.From(game, category, ownedBy);
+                row.Action = decided.ToString();
+
+                switch (decided)
                 {
                     case FilterAction.TagOnly:
                         toTag.Add(game);
+                        row.StateAfter = game.Hidden ? "Hidden+Tagged" : "Visible+Tagged";
+                        auditRows.Add(row);
                         break;
                     case FilterAction.Hide:
                         toHide.Add(game);
+                        row.StateAfter = "Hidden";
+                        auditRows.Add(row);
                         break;
                     case FilterAction.HideAndTag:
                         toHide.Add(game);
                         toTag.Add(game);
+                        row.StateAfter = "Hidden+Tagged";
+                        auditRows.Add(row);
                         break;
                     case FilterAction.Exclude:
                         // Entries restored as "keep unowned" are marked, never deleted.
@@ -145,11 +174,16 @@ namespace XboxOwnershipFilter.Services
                         {
                             toHide.Add(game);
                             toTag.Add(game);
+                            row.Action = "ExcludeExempt";
+                            row.StateAfter = "Hidden+Tagged";
                         }
                         else
                         {
                             toExclude.Add(game);
+                            row.StateAfter = "Deleted+Excluded";
                         }
+
+                        auditRows.Add(row);
                         break;
                 }
             }
@@ -173,6 +207,24 @@ namespace XboxOwnershipFilter.Services
                 .ToList();
 
             result.Restored.AddRange(toRestore.Select(g => g.Name));
+
+            foreach (var game in toRestore)
+            {
+                var row = AuditRow.From(game, Classify(game, owned), "Restore");
+                row.Action = "Restore";
+                row.StateAfter = "Visible";
+                auditRows.Add(row);
+            }
+
+            if (auditRows.Count > 0)
+            {
+                audit.WriteGameRows(runId, Trigger, dryRun, auditRows);
+            }
+            else
+            {
+                audit.WriteSummary(runId, Trigger, dryRun, "NoChange",
+                    $"{xboxGames.Count} entries examined, nothing to change");
+            }
 
             if (dryRun)
             {
@@ -520,6 +572,9 @@ namespace XboxOwnershipFilter.Services
             store.State.Detected = detected;
             store.State.LastDetectionUtc = DateTime.UtcNow;
             store.Save();
+
+            audit.WriteSummary(AuditLog.NewRunId(), "Detection", false, "Detected",
+                $"{detected.ExactGameIds.Count} PC and {detected.ConsoleTitleIds.Count} console titles");
 
             logger.Info($"Detection saved: {detected.ExactGameIds.Count} package family name(s), "
                         + $"{detected.ConsoleTitleIds.Count} console title id(s).");

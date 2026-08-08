@@ -9,7 +9,7 @@
     <OutputType>Library</OutputType>
     <AppDesignerFolder>Properties</AppDesignerFolder>
     <RootNamespace>XboxOwnershipFilter</RootNamespace>
-    <AssemblyName>XboxOwnershipFilterDev</AssemblyName>
+    <AssemblyName>XboxOwnershipFilter</AssemblyName>
     <TargetFrameworkVersion>v4.6.2</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <Deterministic>true</Deterministic>
@@ -64,6 +64,7 @@
     <Compile Include="Services\ManualOwnershipSource.cs" />
     <Compile Include="Services\EntitlementOwnershipSource.cs" />
     <Compile Include="Services\XboxStoreClient.cs" />
+    <Compile Include="Services\AuditLog.cs" />
     <Compile Include="Services\OwnershipStore.cs" />
     <Compile Include="Services\LibraryFilterService.cs" />
     <Compile Include="Settings\FilterSettings.cs" />

@@ -22,8 +22,9 @@ namespace XboxOwnershipFilter
         private readonly OwnershipStore store;
         private readonly LibraryFilterService filterService;
         private readonly XboxStoreClient storeClient;
+        private readonly AuditLog audit;
 
-        public override Guid Id { get; } = Guid.Parse("5c1e77b0-3a9f-4e2d-b6c4-8f01d2a7e3b5");
+        public override Guid Id { get; } = Guid.Parse("9f2c1a44-6b3d-4c8e-a1f7-2d5e8b0c3a91");
 
         public XboxOwnershipFilterPlugin(IPlayniteAPI api) : base(api)
         {
@@ -31,7 +32,8 @@ namespace XboxOwnershipFilter
 
             store = new OwnershipStore(GetPluginUserDataPath());
             settingsViewModel = new FilterSettingsViewModel(this);
-            filterService = new LibraryFilterService(api, store, () => settingsViewModel.Settings);
+            audit = new AuditLog(GetPluginUserDataPath());
+            filterService = new LibraryFilterService(api, store, () => settingsViewModel.Settings, audit);
             storeClient = new XboxStoreClient(api);
         }
 
@@ -67,6 +69,7 @@ namespace XboxOwnershipFilter
                 return;
             }
 
+            filterService.Trigger = "LibraryUpdate";
             RunFilter(interactive: false);
         }
 
@@ -88,6 +91,13 @@ namespace XboxOwnershipFilter
                 MenuSection = "@",
                 Description = "Xbox Ownership Filter: detect owned games",
                 Action = _ => RunDetection()
+            };
+
+            yield return new MainMenuItem
+            {
+                MenuSection = "@",
+                Description = "Xbox Ownership Filter: open change log",
+                Action = _ => OpenAuditLog()
             };
         }
 
@@ -236,8 +246,35 @@ namespace XboxOwnershipFilter
             }
         }
 
+        /// <summary>
+        /// Opens the CSV change log, or the containing folder if nothing has been logged yet.
+        /// </summary>
+        public void OpenAuditLog()
+        {
+            try
+            {
+                if (System.IO.File.Exists(audit.FilePath))
+                {
+                    System.Diagnostics.Process.Start(audit.FilePath);
+                }
+                else
+                {
+                    PlayniteApi.Dialogs.ShowMessage(
+                        "Nothing has been logged yet. The log is written the first time the "
+                        + $"filter runs.\n\n{audit.FilePath}",
+                        "Xbox Ownership Filter");
+                }
+            }
+            catch (Exception e)
+            {
+                logger.Error(e, "Could not open audit log.");
+                PlayniteApi.Dialogs.ShowErrorMessage(audit.FilePath, "Could not open the log");
+            }
+        }
+
         public void ShowDryRun()
         {
+            filterService.Trigger = "Preview";
             var result = filterService.Apply(dryRun: true);
             PlayniteApi.Dialogs.ShowMessage(FormatResult(result), "Preview");
         }

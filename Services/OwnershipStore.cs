@@ -113,8 +113,28 @@ namespace XboxOwnershipFilter.Services
                         Directory.CreateDirectory(dir);
                     }
 
+                    var json = Serialization.ToJson(State, true);
+
+                    // Refuse to silently replace a substantial ledger with a near-empty one.
+                    // A state that collapses to almost nothing is far more likely to be a bug
+                    // than a real user action, and the ledger is the only record of what was
+                    // hidden or deleted. Back it up rather than overwrite it blindly.
+                    if (File.Exists(statePath))
+                    {
+                        var existing = new FileInfo(statePath).Length;
+                        if (existing > 512 && json.Length * 4 < existing)
+                        {
+                            var rescue = statePath + ".shrink-" + DateTime.Now.ToString("yyyyMMddHHmmss") + ".bak";
+                            File.Copy(statePath, rescue, true);
+                            logger.Warn($"State shrank from {existing} to {json.Length} bytes; "
+                                        + $"previous version preserved at {rescue}.");
+                        }
+                    }
+
+                    RollBackup();
+
                     var temp = statePath + ".tmp";
-                    File.WriteAllText(temp, Serialization.ToJson(State, true));
+                    File.WriteAllText(temp, json);
 
                     if (File.Exists(statePath))
                     {
@@ -131,6 +151,38 @@ namespace XboxOwnershipFilter.Services
                     logger.Error(e, $"Failed to save ownership state to {statePath}.");
                     throw new Exception($"Could not write {statePath}: {e.Message}", e);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Keeps a short rolling history of the ledger. Cheap insurance: the file is small,
+        /// and losing it means losing the ability to undo anything the plugin did.
+        /// </summary>
+        private void RollBackup()
+        {
+            try
+            {
+                if (!File.Exists(statePath))
+                {
+                    return;
+                }
+
+                for (var i = 4; i >= 1; i--)
+                {
+                    var older = statePath + $".bak{i + 1}";
+                    var newer = statePath + $".bak{i}";
+
+                    if (File.Exists(newer))
+                    {
+                        File.Copy(newer, older, true);
+                    }
+                }
+
+                File.Copy(statePath, statePath + ".bak1", true);
+            }
+            catch (Exception e)
+            {
+                logger.Error(e, "Failed to roll ownership backups.");
             }
         }
 

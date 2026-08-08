@@ -422,6 +422,7 @@ namespace XboxOwnershipFilter.ViewModels
             {
                 PersistOwnedList();
                 CopyChoicesToSettings();
+                filter.Trigger = "ManagerSave";
                 var preview = filter.Apply(dryRun: true);
 
                 var answer = api.Dialogs.ShowMessage(
@@ -445,6 +446,7 @@ namespace XboxOwnershipFilter.ViewModels
                 settings.HasCompletedFirstRun = true;
                 plugin.SavePluginSettings(settings);
 
+                filter.Trigger = "ManagerSave";
                 var result = filter.Apply(dryRun: false);
 
                 api.Dialogs.ShowMessage(
