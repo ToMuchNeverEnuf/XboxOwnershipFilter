@@ -55,6 +55,30 @@ namespace XboxOwnershipFilter.Models
         public OwnershipSet Detected { get; set; } = new OwnershipSet();
 
         public DateTime LastDetectionUtc { get; set; } = DateTime.MinValue;
+
+        /// <summary>
+        /// Why detection reached its verdict for each GameId, so the manager can show it.
+        /// </summary>
+        public Dictionary<string, string> DetectedReasons { get; set; }
+            = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// PackageFamilyName to XboxTitleId, learned from the catalog and kept so repeat runs
+        /// do not pay for the same lookups twice.
+        /// </summary>
+        public Dictionary<string, string> TitleIdByPfn { get; set; }
+            = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Games the user has explicitly said they do not own, overriding detection.
+        ///
+        /// Necessary because Microsoft's entitlement data cannot distinguish a purchase from
+        /// a Games with Gold grant, a demo, or a promotional giveaway: they are byte for byte
+        /// identical, all Active and all OwnedByBeneficiary. No amount of API work fixes that,
+        /// so the user needs a way to say "no, not this one" that survives the next run.
+        /// </summary>
+        public HashSet<string> NotOwnedOverride { get; set; }
+            = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>

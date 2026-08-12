@@ -44,7 +44,19 @@ namespace XboxOwnershipFilter.Models
 
             var rest = gameId.Substring(ConsolePrefix.Length);
             var underscore = rest.IndexOf('_');
-            return underscore > 0 ? rest.Substring(0, underscore) : rest;
+            var titleId = underscore > 0 ? rest.Substring(0, underscore) : rest;
+
+            // Title ids are unsigned 32-bit but some sources serialise them signed, so the
+            // same title can appear as 4294838225 or -129071. Normalise to the unsigned form
+            // so both spellings compare equal.
+            long parsed;
+            if (long.TryParse(titleId, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out parsed) && parsed < 0)
+            {
+                return (parsed + 4294967296L).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            return titleId;
         }
 
         public bool Matches(string gameId)

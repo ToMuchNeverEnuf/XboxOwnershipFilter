@@ -76,6 +76,15 @@ namespace XboxOwnershipFilter.Services
             State.NeverExclude = new HashSet<string>(
                 State.NeverExclude ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
 
+            State.NotOwnedOverride = new HashSet<string>(
+                State.NotOwnedOverride ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
+
+            State.DetectedReasons = new Dictionary<string, string>(
+                State.DetectedReasons ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+
+            State.TitleIdByPfn = new Dictionary<string, string>(
+                State.TitleIdByPfn ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+
             if (State.Detected == null)
             {
                 State.Detected = new OwnershipSet();

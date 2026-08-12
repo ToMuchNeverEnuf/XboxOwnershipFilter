@@ -17,25 +17,106 @@ and support files into a folder, restart Playnite.
 
 ---
 
-## Step 1: Install Visual Studio 2022 Community
+## Step 1: Get a build toolchain
 
-Get it from `visualstudio.microsoft.com/vs/community/`. It is free.
+### VS Code is not Visual Studio
 
-In the installer, on the **Workloads** tab, check:
+These are two unrelated products with confusingly similar names:
+
+| | What it is | Can build this? |
+|---|---|---|
+| **VS Code** | A text editor, ~100 MB, cross-platform | No, not on its own |
+| **Visual Studio 2022** | A full IDE with compiler, debugger, and designers, several GB, Windows only | Yes |
+
+VS Code has no Workloads or Individual components tabs. Those belong to the Visual
+Studio Installer, a separate program. If VS Code is all you have, there is nothing to
+check or configure in it; you need a separate install.
+
+### Check what you actually have first
+
+Run this from the project folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Check-BuildEnvironment.ps1
+```
+
+It reports any Visual Studio or Build Tools installations, where MSBuild lives, which
+.NET Framework targeting packs are present, and what to do next. It installs nothing.
+
+Some machines already have a VS product from a game engine, an SDK, or a driver package,
+in which case you may only need to add a component rather than install several gigabytes.
+
+### Option A: Visual Studio 2022 Community (recommended for a first plugin)
+
+From `visualstudio.microsoft.com/vs/community/`. Free. Roughly 7 to 10 GB installed.
+
+In the installer, **Workloads** tab, check:
 
 - **.NET desktop development**
 
-Then switch to the **Individual components** tab and confirm this is checked:
+Then the **Individual components** tab, and check:
 
 - **.NET Framework 4.6.2 targeting pack**
 
-That targeting pack is the part people miss. Playnite targets .NET Framework 4.6.2, which
-is old enough that VS does not install its targeting pack by default. Without it the
-project will not even open properly.
+That last one is the commonly missed step. The .NET desktop workload installs the 4.7.2
+and 4.8 packs but not 4.6.2, and the resulting error message does not name the actual
+problem.
 
-VS Code will not work for this. It cannot build WPF `.xaml` files for .NET Framework.
+You get a real debugger, breakpoints inside Playnite, and a XAML designer for the two
+window layouts. Worth the disk space while you are learning.
+
+### Option B: Build Tools only, keep VS Code as your editor
+
+If you would rather not install a full IDE, get **Build Tools for Visual Studio 2022**
+from the same download page, under "Tools for Visual Studio". Roughly 2 to 3 GB.
+
+Select the **.NET desktop build tools** workload, which is described as tools for building
+WPF, Windows Forms, and console applications in C#, Visual Basic, and F#. Add the **.NET
+Framework 4.6.2 targeting pack** from Individual components.
+
+Or install it unattended:
+
+```powershell
+.\vs_BuildTools.exe --add Microsoft.VisualStudio.Workload.ManagedDesktopBuildTools `
+                    --add Microsoft.Net.Component.4.6.2.TargetingPack `
+                    --includeRecommended --passive
+```
+
+Then build from the command line. Because the project uses `PackageReference`, MSBuild
+can restore and build in one shot:
+
+```powershell
+$msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+    -products * -requires Microsoft.Component.MSBuild `
+    -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+
+& $msbuild XboxOwnershipFilter.csproj /t:Restore,Build /p:Configuration=Release
+```
+
+Trade-offs: no debugger, and VS Code's C# extension handles old-style non-SDK `.csproj`
+files poorly, so IntelliSense will be patchy. Fine for editing, annoying for diagnosis.
+
+### If the 4.6.2 targeting pack is a hassle
+
+You can skip it. Open `XboxOwnershipFilter.csproj` and change:
+
+```xml
+<TargetFrameworkVersion>v4.6.2</TargetFrameworkVersion>
+```
+
+to `v4.7.2` or `v4.8`, whichever the check script says you have.
+
+Every .NET Framework 4.x version shares a single CLR and installs in place, so
+`TargetFrameworkVersion` only selects which reference assemblies the compiler reads. A
+plugin built against 4.8 loads fine in Playnite, and Windows 10 and 11 both ship 4.8 in
+the box. NuGet also resolves the SDK's `net462` assets for a higher target without
+complaint.
+
+Do not go the other direction and target lower than 4.6.2. The Playnite SDK is built for
+`net462` and will not resolve.
 
 ---
+
 
 ## Step 2: Fix the folder structure
 
@@ -57,6 +138,7 @@ missing. When it finishes you should have:
 XboxOwnershipFilter\
     App.xaml
     BUILD.md
+    Check-BuildEnvironment.ps1
     extension.yaml
     icon.png
     SECURITY.md

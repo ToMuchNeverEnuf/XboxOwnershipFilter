@@ -34,7 +34,7 @@ namespace XboxOwnershipFilter
             settingsViewModel = new FilterSettingsViewModel(this);
             audit = new AuditLog(GetPluginUserDataPath());
             filterService = new LibraryFilterService(api, store, () => settingsViewModel.Settings, audit);
-            storeClient = new XboxStoreClient(api);
+            storeClient = new XboxStoreClient(api, () => settingsViewModel.Settings.Market);
         }
 
         public override void OnLibraryUpdated(OnLibraryUpdatedEventArgs args)
@@ -75,8 +75,8 @@ namespace XboxOwnershipFilter
 
         public override IEnumerable<MainMenuItem> GetMainMenuItems(GetMainMenuItemsArgs args)
         {
-            // One entry only. Preview, action selection, and applying all live inside the
-            // manager window, so extra menu items would just be redundant doors to it.
+            // Two entries. Everything else, including the reports and the reset controls,
+            // lives inside the manager window rather than cluttering the Extensions menu.
             yield return new MainMenuItem
             {
                 // "@" places the item directly in Playnite's Extensions menu. Without it the
@@ -91,13 +91,6 @@ namespace XboxOwnershipFilter
                 MenuSection = "@",
                 Description = "Xbox Ownership Filter: detect owned games",
                 Action = _ => RunDetection()
-            };
-
-            yield return new MainMenuItem
-            {
-                MenuSection = "@",
-                Description = "Xbox Ownership Filter: open change log",
-                Action = _ => OpenAuditLog()
             };
         }
 
@@ -161,8 +154,10 @@ namespace XboxOwnershipFilter
             {
                 DataContext = new ManagerViewModel(this, PlayniteApi, store, filterService, settingsViewModel.Settings)
             };
-            window.Width = 860;
-            window.Height = 640;
+            window.Width = 1080;
+            window.Height = 700;
+            window.MinWidth = 900;
+            window.MinHeight = 560;
             window.Owner = PlayniteApi.Dialogs.GetCurrentAppWindow();
             window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner;
             window.ShowDialog();
@@ -175,6 +170,35 @@ namespace XboxOwnershipFilter
         /// </summary>
         public void RunDetection()
         {
+            var optionsVm = new DetectionOptionsViewModel
+            {
+                Options = settingsViewModel.Settings.DetectionOptions.Clone()
+            };
+
+            var optionsWindow = PlayniteApi.Dialogs.CreateWindow(new WindowCreationOptions
+            {
+                ShowMinimizeButton = false,
+                ShowMaximizeButton = false,
+                ShowCloseButton = true
+            });
+
+            optionsWindow.Title = "Detect owned games";
+            optionsWindow.Content = new DetectionOptionsView { DataContext = optionsVm };
+            optionsWindow.Width = 560;
+            optionsWindow.SizeToContent = System.Windows.SizeToContent.Height;
+            optionsWindow.ResizeMode = System.Windows.ResizeMode.NoResize;
+            optionsWindow.Owner = PlayniteApi.Dialogs.GetCurrentAppWindow();
+            optionsWindow.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner;
+            optionsWindow.ShowDialog();
+
+            if (!optionsVm.Confirmed)
+            {
+                return;
+            }
+
+            settingsViewModel.Settings.DetectionOptions = optionsVm.Options;
+            SavePluginSettings(settingsViewModel.Settings);
+
             if (!storeClient.HasTicket && !storeClient.Login(silentOnly: false))
             {
                 PlayniteApi.Dialogs.ShowErrorMessage(
@@ -183,7 +207,7 @@ namespace XboxOwnershipFilter
                 return;
             }
 
-            OwnershipSet detected = null;
+            DetectionResult detection = null;
             Exception failure = null;
 
             PlayniteApi.Dialogs.ActivateGlobalProgress(progress =>
@@ -191,8 +215,14 @@ namespace XboxOwnershipFilter
                 try
                 {
                     progress.Text = "Contacting Microsoft Store services...";
-                    detected = storeClient
-                        .GetOwnedAsync(text => progress.Text = text)
+                    var libraryPfns = filterService.GetXboxGames()
+                        .Select(g => g.GameId)
+                        .Where(id => !string.IsNullOrEmpty(id))
+                        .ToList();
+
+                    detection = storeClient
+                        .GetOwnedAsync(optionsVm.Options, libraryPfns, store.State.TitleIdByPfn,
+                                       text => progress.Text = text)
                         .GetAwaiter()
                         .GetResult();
                 }
@@ -216,59 +246,251 @@ namespace XboxOwnershipFilter
                 return;
             }
 
-            filterService.SaveDetection(detected);
+            var detected = detection.Set;
+            filterService.SaveDetection(detection);
 
-            var settings = settingsViewModel.Settings;
-            var alreadyOn = settings.UseAutoDetection;
-
-            var summary =
-                $"Detected {detected.ExactGameIds.Count} PC title(s) and "
-                + $"{detected.ConsoleTitleIds.Count} console title(s) you own.\n\n"
-                + "Your manual ticks are untouched. Detection only ever adds to the owned set, "
-                + "never removes from it.";
-
-            if (!alreadyOn)
+            // Cross-reference against the actual library before reporting anything, so the
+            // numbers describe this Playnite install rather than the Microsoft account.
+            var xboxGames = filterService.GetXboxGames();
+            var byGameId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var game in xboxGames)
             {
-                var answer = PlayniteApi.Dialogs.ShowMessage(
-                    summary + "\n\nStart counting these toward ownership?",
-                    "Detection complete",
-                    System.Windows.MessageBoxButton.YesNo);
-
-                if (answer == System.Windows.MessageBoxResult.Yes)
+                if (!string.IsNullOrEmpty(game.GameId) && !byGameId.ContainsKey(game.GameId))
                 {
-                    settings.UseAutoDetection = true;
-                    SavePluginSettings(settings);
+                    byGameId[game.GameId] = game.Name;
                 }
             }
-            else
+
+            foreach (var entry in detection.Entries)
             {
-                PlayniteApi.Dialogs.ShowMessage(summary, "Detection complete");
+                foreach (var pair in byGameId)
+                {
+                    var titleId = OwnershipSet.ExtractConsoleTitleId(pair.Key);
+                    var hit = titleId != null
+                        ? string.Equals(titleId, entry.XboxTitleId, StringComparison.OrdinalIgnoreCase)
+                        : string.Equals(pair.Key, entry.PackageFamilyName, StringComparison.OrdinalIgnoreCase);
+
+                    if (hit)
+                    {
+                        entry.InLibrary = true;
+                        entry.LibraryName = pair.Value;
+                        break;
+                    }
+                }
+            }
+
+            audit.WriteDetection(detection.Entries);
+
+            // Everything the run could not account for, with the identifiers it tried.
+            var unmatched = new List<UnmatchedRow>();
+            foreach (var game in xboxGames)
+            {
+                if (string.IsNullOrEmpty(game.GameId) || detected.Matches(game.GameId))
+                {
+                    continue;
+                }
+
+                var consoleTitleId = OwnershipSet.ExtractConsoleTitleId(game.GameId);
+                string looked;
+                var haveLookup = detection.LibraryTitleIdByPfn.TryGetValue(game.GameId, out looked);
+
+                string legacyIds;
+                if (!detection.LibraryLegacyIdsByPfn.TryGetValue(game.GameId, out legacyIds))
+                {
+                    legacyIds = string.Empty;
+                }
+
+                unmatched.Add(new UnmatchedRow
+                {
+                    GameName = game.Name,
+                    GameId = game.GameId,
+                    IdKind = consoleTitleId != null ? "Console title id" : "Package family name",
+                    TitleId = consoleTitleId ?? looked,
+                    LegacyIds = legacyIds,
+                    LookupResult = consoleTitleId != null
+                        ? "n/a"
+                        : !haveLookup ? "not attempted"
+                        : string.IsNullOrEmpty(looked) ? "catalog returned no title id"
+                        : "title id found but you hold no entitlement for it",
+                    Note = consoleTitleId != null
+                        ? "No entitlement matched this console title id."
+                        : "No entitlement matched this package family name.",
+                });
+            }
+
+            audit.WriteUnmatched(unmatched);
+
+            var matched = xboxGames.Count(g => detected.Matches(g.GameId));
+            var settings = settingsViewModel.Settings;
+
+            if (detection.EditionMatches.Count > 0)
+            {
+                logger.Info($"{detection.EditionMatches.Count} entrie(s) matched a different "
+                            + "edition of a title you own.");
+            }
+
+            var summary =
+                $"Your Microsoft account holds {detection.Entries.Count} entitlement(s).\n\n"
+                + $"{matched} of your {xboxGames.Count} Xbox library entries matched. "
+                + $"The remaining {xboxGames.Count - matched} appear to be Game Pass.\n\n"
+                + "Entitlements are broader than purchases: Games with Gold grants, demos, and "
+                + "bundled items all count. Open the detection report to see the ownership type "
+                + "and status behind each match.\n\n"
+                + "Your manual ticks are untouched. Detection only ever adds.";
+
+            var vm = new DetectionResultViewModel
+            {
+                Headline = $"{matched} of your {xboxGames.Count} Xbox entries are owned.",
+                Detail = $"Your Microsoft account holds {detection.Entries.Count} entitlement(s). "
+                         + $"The remaining {xboxGames.Count - matched} library entries appear to be Game Pass.",
+                Breakdown = BuildBreakdown(detection),
+                Caveat = detection.CountByReason.ContainsKey(OwnershipReason.LicenceGrant)
+                    ? "If any of these look wrong, tick or untick the game in the manager and that "
+                      + "choice will stick through future runs. The detection report lists the SKU, "
+                      + "price, and granting purchase behind every verdict."
+                    : "The detection report lists the SKU, price, and granting purchase behind "
+                      + "every verdict.",
+            };
+
+            var window = PlayniteApi.Dialogs.CreateWindow(new WindowCreationOptions
+            {
+                ShowMinimizeButton = false,
+                ShowMaximizeButton = false,
+                ShowCloseButton = true
+            });
+
+            window.Title = "Detection complete";
+            window.Content = new DetectionResultView { DataContext = vm };
+            window.Width = 560;
+            window.SizeToContent = System.Windows.SizeToContent.Height;
+            window.ResizeMode = System.Windows.ResizeMode.NoResize;
+            window.Owner = PlayniteApi.Dialogs.GetCurrentAppWindow();
+            window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner;
+            window.ShowDialog();
+
+            if (vm.Choice == DetectionChoice.Later)
+            {
+                return;
+            }
+
+            // Any choice other than "later" is consent to count detection toward ownership.
+            settings.UseAutoDetection = true;
+            SavePluginSettings(settings);
+
+            if (vm.Choice == DetectionChoice.Report)
+            {
+                OpenDetectionReport();
+                return;
+            }
+
+            if (vm.Choice == DetectionChoice.Review)
+            {
+                OpenManager();
+                return;
+            }
+
+            if (vm.Choice == DetectionChoice.Apply)
+            {
+                settings.NotOwnedAction = FilterAction.HideAndTag;
+                settings.HasCompletedFirstRun = true;
+                SavePluginSettings(settings);
+
+                filterService.Trigger = "DetectionApply";
+                RunFilter(interactive: true);
             }
         }
 
         /// <summary>
-        /// Opens the CSV change log, or the containing folder if nothing has been logged yet.
+        /// Opens the CSV change log, or reports where it will be if nothing has run yet.
         /// </summary>
+        private static string BuildBreakdown(DetectionResult detection)
+        {
+            var order = new[]
+            {
+                OwnershipReason.Purchased,
+                OwnershipReason.BundleComponent,
+                OwnershipReason.FreeToPlay,
+                OwnershipReason.AddOnOwner,
+                OwnershipReason.LicenceGrant,
+                OwnershipReason.Demo,
+                OwnershipReason.Inactive,
+            };
+
+            var labels = new Dictionary<OwnershipReason, string>
+            {
+                { OwnershipReason.Purchased, "Bought outright" },
+                { OwnershipReason.BundleComponent, "Included in something you bought" },
+                { OwnershipReason.FreeToPlay, "Free to play" },
+                { OwnershipReason.AddOnOwner, "You own add-ons for it" },
+                { OwnershipReason.LicenceGrant, "Games with Gold or promotional" },
+                { OwnershipReason.Demo, "Demo, beta, or trial" },
+                { OwnershipReason.Inactive, "Expired or revoked" },
+            };
+
+            var opts = detection.Options;
+            var counted = new Dictionary<OwnershipReason, bool>
+            {
+                { OwnershipReason.Purchased, true },
+                { OwnershipReason.BundleComponent, opts.CountBundleComponents },
+                { OwnershipReason.FreeToPlay, opts.CountFreeToPlay },
+                { OwnershipReason.AddOnOwner, opts.CountAddOnOwnership },
+                { OwnershipReason.LicenceGrant, opts.CountLicenceGrants },
+                { OwnershipReason.Demo, opts.CountDemos },
+                { OwnershipReason.Inactive, false },
+            };
+
+            var lines = new List<string>();
+
+            foreach (var reason in order)
+            {
+                int n;
+                if (!detection.CountByReason.TryGetValue(reason, out n) || n == 0)
+                {
+                    continue;
+                }
+
+                lines.Add($"{n,5}  {labels[reason]}{(counted[reason] ? string.Empty : "  (not counted)")}");
+            }
+
+            return string.Join("\n", lines);
+        }
+
         public void OpenAuditLog()
+        {
+            OpenReport(audit.FilePath,
+                "Nothing has been logged yet. The log is written the first time the filter runs.");
+        }
+
+        public void OpenDetectionReport()
+        {
+            OpenReport(audit.DetectionFilePath,
+                "No detection report yet. Run detection first.");
+        }
+
+        public void OpenUnmatchedReport()
+        {
+            OpenReport(audit.UnmatchedFilePath,
+                "No unmatched report yet. Run detection first.");
+        }
+
+        private void OpenReport(string path, string missingMessage)
         {
             try
             {
-                if (System.IO.File.Exists(audit.FilePath))
+                if (System.IO.File.Exists(path))
                 {
-                    System.Diagnostics.Process.Start(audit.FilePath);
+                    System.Diagnostics.Process.Start(path);
                 }
                 else
                 {
                     PlayniteApi.Dialogs.ShowMessage(
-                        "Nothing has been logged yet. The log is written the first time the "
-                        + $"filter runs.\n\n{audit.FilePath}",
-                        "Xbox Ownership Filter");
+                        missingMessage + "\n\n" + path, "Xbox Ownership Filter");
                 }
             }
             catch (Exception e)
             {
-                logger.Error(e, "Could not open audit log.");
-                PlayniteApi.Dialogs.ShowErrorMessage(audit.FilePath, "Could not open the log");
+                logger.Error(e, $"Could not open {path}.");
+                PlayniteApi.Dialogs.ShowErrorMessage(path, "Could not open the file");
             }
         }
 

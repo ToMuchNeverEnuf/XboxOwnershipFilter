@@ -65,6 +65,32 @@ namespace XboxOwnershipFilter.Settings
         /// </summary>
         public bool UseAutoDetection { get => useAutoDetection; set => SetValue(ref useAutoDetection, value); }
 
+        /// <summary>Last-used detection choices, so the prompt remembers them.</summary>
+        public DetectionOptions DetectionOptions { get; set; } = new DetectionOptions();
+
+        private bool allowExclude = false;
+        private string market = "US";
+
+        /// <summary>
+        /// Whether the destructive Exclude action can be selected at all.
+        ///
+        /// Off by default and hidden behind Advanced. Exclude deletes library entries, and
+        /// while they can be restored, an action that removes games should not sit one click
+        /// away from a dropdown someone is exploring for the first time.
+        /// </summary>
+        public bool AllowExclude { get => allowExclude; set => SetValue(ref allowExclude, value); }
+
+        /// <summary>
+        /// Store market for catalog lookups. Pricing and availability are region-specific, so
+        /// a mismatched market can make owned games look unavailable, or misreport what is
+        /// free to play.
+        /// </summary>
+        public string Market
+        {
+            get { return string.IsNullOrWhiteSpace(market) ? "US" : market.Trim().ToUpperInvariant(); }
+            set { SetValue(ref market, value); }
+        }
+
 
     }
 }

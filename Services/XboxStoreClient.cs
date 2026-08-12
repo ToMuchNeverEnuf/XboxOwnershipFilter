@@ -48,6 +48,7 @@ namespace XboxOwnershipFilter.Services
         private const int CatalogBatchSize = 20;
 
         private readonly IPlayniteAPI api;
+        private readonly Func<string> getMarket;
 
         /// <summary>
         /// Held in memory only, never written to disk. The implicit flow issues no refresh
@@ -57,9 +58,19 @@ namespace XboxOwnershipFilter.Services
         /// </summary>
         private string ticket;
 
-        public XboxStoreClient(IPlayniteAPI api)
+        public XboxStoreClient(IPlayniteAPI api, Func<string> getMarket)
         {
             this.api = api;
+            this.getMarket = getMarket;
+        }
+
+        private string Market
+        {
+            get
+            {
+                var value = getMarket != null ? getMarket() : null;
+                return string.IsNullOrWhiteSpace(value) ? "US" : value;
+            }
         }
 
         public bool HasTicket { get { return !string.IsNullOrEmpty(ticket); } }
@@ -180,7 +191,11 @@ namespace XboxOwnershipFilter.Services
         /// Fetches every entitlement, then resolves the ones that could correspond to a
         /// library entry into Playnite-compatible identifiers.
         /// </summary>
-        public async Task<OwnershipSet> GetOwnedAsync(Action<string> progress)
+        public async Task<DetectionResult> GetOwnedAsync(
+            DetectionOptions options,
+            IEnumerable<string> libraryPackageFamilyNames,
+            Dictionary<string, string> titleIdCache,
+            Action<string> progress)
         {
             if (!HasTicket)
             {
@@ -188,7 +203,11 @@ namespace XboxOwnershipFilter.Services
             }
 
             var items = await GetEntitlementsAsync(progress).ConfigureAwait(false);
-            var result = new OwnershipSet();
+            options = options ?? new DetectionOptions();
+
+            var detection = new DetectionResult();
+            detection.Options = options.Clone();
+            var result = detection.Set;
 
             // Only these kinds can plausibly be a game in the library. Consumables and passes
             // are filtered out; a Pass entitlement is the Game Pass subscription itself and
@@ -196,32 +215,306 @@ namespace XboxOwnershipFilter.Services
             var relevant = items
                 .Where(i => i != null
                     && !string.IsNullOrEmpty(i.productId)
-                    && (i.productKind == "Game" || i.productKind == "Durable" || i.productKind == "Application"))
+                    && (i.productKind == "Game" || i.productKind == "Durable" || i.productKind == "Application")
+                    // Only Active counts. Expired covers lapsed subscription grants, and
+                    // Revoked covers refunds and withdrawn licences; testing turned up three
+                    // revoked titles being reported as owned, which is plainly wrong.
+                    && string.Equals(i.status, "Active", StringComparison.OrdinalIgnoreCase)
+                    // Only Full SKUs count. A Trial entitlement is a real entitlement to a
+                    // demo-grade SKU of the full product id, so counting by product id alone
+                    // turns every trial ever launched into phantom ownership. Nine of them
+                    // showed up in testing.
+                    && string.Equals(i.skuType, "Full", StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             logger.Info($"{items.Count} entitlements, {relevant.Count} of a kind that could be a game.");
-
-            // Collections returns productTitleId directly for many items, which is the Xbox
-            // title id used in the CONSOLE_ GameId form. Taking it from here avoids a catalog
-            // round trip entirely.
-            foreach (var item in relevant)
-            {
-                if (!string.IsNullOrEmpty(item.productTitleId) && item.productTitleId != "0")
-                {
-                    result.ConsoleTitleIds.Add(item.productTitleId);
-                }
-            }
 
             var productIds = relevant.Select(i => i.productId)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            await ResolveCatalogAsync(productIds, result, progress).ConfigureAwait(false);
+            await ResolveCatalogAsync(productIds, result, detection, progress).ConfigureAwait(false);
+
+            // Tag groups link the pieces of a single purchase together: a deluxe edition and
+            // everything it granted share a tag, and so do the episodes of a season pass. That
+            // is how a bundle component can be told apart from a giveaway, since both arrive on
+            // a SKU that cannot be bought on its own.
+            var productsByTag = new Dictionary<string, List<CollectionItem>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in relevant)
+            {
+                if (item.tags == null)
+                {
+                    continue;
+                }
+
+                foreach (var tag in item.tags)
+                {
+                    if (string.IsNullOrEmpty(tag))
+                    {
+                        continue;
+                    }
+
+                    List<CollectionItem> group;
+                    if (!productsByTag.TryGetValue(tag, out group))
+                    {
+                        group = new List<CollectionItem>();
+                        productsByTag[tag] = group;
+                    }
+
+                    group.Add(item);
+                }
+            }
+
+            Func<CollectionItem, bool> isPurchasedSku = item =>
+            {
+                CatalogFacts f;
+                if (!detection.FactsByProduct.TryGetValue(item.productId ?? string.Empty, out f))
+                {
+                    return true;   // unknown means treat as bought, never hide something paid for
+                }
+
+                // A giveaway is recognisable because the product is still on sale and the
+                // user simply holds a different, unpurchasable SKU of it. When no SKU of the
+                // product can be bought, the listing has been withdrawn, and a withdrawn
+                // purchase looks exactly like a grant. Old purchases are far more common than
+                // old giveaways, so this resolves to owned.
+                var anyPurchasable = false;
+                foreach (var pair in f.PurchasableSkus)
+                {
+                    if (pair.Value)
+                    {
+                        anyPurchasable = true;
+                        break;
+                    }
+                }
+
+                if (!anyPurchasable)
+                {
+                    return true;
+                }
+
+                bool purchasable;
+                if (string.IsNullOrEmpty(item.skuId)
+                    || !f.PurchasableSkus.TryGetValue(item.skuId, out purchasable))
+                {
+                    return true;
+                }
+
+                return purchasable;
+            };
+
+            // Everything bought, indexed by when. A bundle grants its contents in the same
+            // transaction as the parent, and the parent does not necessarily carry the tag
+            // that links the contents together, so timing is the more reliable signal.
+            var purchaseTimes = new List<DateTime>();
+            foreach (var item in relevant)
+            {
+                DateTime when;
+                if (isPurchasedSku(item) && TryParseUtc(item.acquiredDate, out when))
+                {
+                    purchaseTimes.Add(when);
+                }
+            }
+
+            result.ExactGameIds.Clear();
+            result.ConsoleTitleIds.Clear();
+
+            foreach (var item in relevant)
+            {
+                CatalogFacts facts;
+                if (!detection.FactsByProduct.TryGetValue(item.productId ?? string.Empty, out facts))
+                {
+                    facts = new CatalogFacts();
+                }
+
+                OwnershipReason reason;
+                string grantedBy = null;
+
+                if (facts.IsDemo || string.Equals(item.skuType, "Trial", StringComparison.OrdinalIgnoreCase))
+                {
+                    reason = OwnershipReason.Demo;
+                }
+                else if (isPurchasedSku(item))
+                {
+                    // Purchasability is checked before price. A free-to-play game is bought
+                    // for nothing rather than granted, so testing price first would relabel
+                    // Games with Gold titles as free whenever their catalog entry happened to
+                    // quote a zero.
+                    reason = facts.IsFree ? OwnershipReason.FreeToPlay : OwnershipReason.Purchased;
+                }
+                else
+                {
+                    // Not purchasable, and the product is still on sale. That makes it either
+                    // part of something bought in the same transaction or a giveaway.
+                    reason = OwnershipReason.LicenceGrant;
+
+                    DateTime acquired;
+                    if (TryParseUtc(item.acquiredDate, out acquired))
+                    {
+                        foreach (var purchase in purchaseTimes)
+                        {
+                            if (Math.Abs((acquired - purchase).TotalMinutes) <= 5)
+                            {
+                                reason = OwnershipReason.BundleComponent;
+                                grantedBy = "same purchase";
+                                break;
+                            }
+                        }
+                    }
+
+                    if (reason != OwnershipReason.BundleComponent && item.tags != null)
+                    {
+                        foreach (var tag in item.tags)
+                        {
+                            List<CollectionItem> group;
+                            if (string.IsNullOrEmpty(tag) || !productsByTag.TryGetValue(tag, out group))
+                            {
+                                continue;
+                            }
+
+                            foreach (var sibling in group)
+                            {
+                                if (ReferenceEquals(sibling, item)
+                                    || string.Equals(sibling.productId, item.productId, StringComparison.OrdinalIgnoreCase)
+                                    || !isPurchasedSku(sibling))
+                                {
+                                    continue;
+                                }
+
+                                // Sharing a tag is not enough. A bundle grants its contents in
+                                // one transaction, so the parts arrive within moments of each
+                                // other. Buying a DLC years later for a game you already had
+                                // through Games with Gold also shares a tag, and that must not
+                                // turn the giveaway into a purchase.
+                                if (!AcquiredTogether(item.acquiredDate, sibling.acquiredDate))
+                                {
+                                    continue;
+                                }
+
+                                reason = OwnershipReason.BundleComponent;
+                                grantedBy = sibling.productId;
+                                break;
+                            }
+
+                            if (reason == OwnershipReason.BundleComponent)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                facts.Reason = reason;
+                facts.GrantedBy = grantedBy;
+
+                var counts =
+                    reason == OwnershipReason.Purchased
+                    || (reason == OwnershipReason.BundleComponent && options.CountBundleComponents)
+                    || (reason == OwnershipReason.FreeToPlay && options.CountFreeToPlay)
+                    || (reason == OwnershipReason.LicenceGrant && options.CountLicenceGrants)
+                    || (reason == OwnershipReason.Demo && options.CountDemos);
+
+                facts.Counts = counts;
+
+                if (counts)
+                {
+                    if (!string.IsNullOrEmpty(facts.PackageFamilyName))
+                    {
+                        result.ExactGameIds.Add(facts.PackageFamilyName);
+                        detection.ReasonByKey[facts.PackageFamilyName] = reason.ToString();
+                    }
+
+                    if (!string.IsNullOrEmpty(facts.XboxTitleId))
+                    {
+                        result.ConsoleTitleIds.Add(facts.XboxTitleId);
+                        detection.ReasonByKey[facts.XboxTitleId] = reason.ToString();
+                    }
+
+                    var itemTitleId = NormalizeTitleId(item.productTitleId);
+                    if (!string.IsNullOrEmpty(itemTitleId) && itemTitleId != "0")
+                    {
+                        result.ConsoleTitleIds.Add(itemTitleId);
+                        detection.ReasonByKey[itemTitleId] = reason.ToString();
+                    }
+                }
+            }
+
+            // One row per entitlement, so any disagreement with the Xbox app can be checked
+            // against the SKU, price, and tag group that produced the verdict.
+            foreach (var item in items)
+            {
+                if (item == null)
+                {
+                    continue;
+                }
+
+                CatalogFacts facts;
+                if (!detection.FactsByProduct.TryGetValue(item.productId ?? string.Empty, out facts))
+                {
+                    facts = new CatalogFacts();
+                }
+
+                var included = relevant.Contains(item);
+                var reason = included ? facts.Reason : OwnershipReason.Inactive;
+                detection.Tally(reason);
+
+                detection.Entries.Add(new DetectedEntry
+                {
+                    ProductId = item.productId,
+                    ProductKind = item.productKind,
+                    OwnershipType = item.ownershipType,
+                    Status = item.status,
+                    AcquiredDate = item.acquiredDate,
+                    EndDate = item.endDate,
+                    SkuId = item.skuId,
+                    SkuType = item.skuType,
+                    Reason = reason,
+                    GrantedBy = facts.GrantedBy,
+                    Platforms = facts.HasPcBuild && facts.HasConsoleBuild ? "PC+Console"
+                        : facts.HasPcBuild ? "PC"
+                        : facts.HasConsoleBuild ? "Console"
+                        : string.Empty,
+                    IsDemo = facts.IsDemo,
+                    IsLicenceGrant = reason == OwnershipReason.LicenceGrant,
+                    PackageFamilyName = facts.PackageFamilyName,
+                    XboxTitleId = !string.IsNullOrEmpty(facts.XboxTitleId)
+                        ? facts.XboxTitleId
+                        : NormalizeTitleId(item.productTitleId),
+                    Title = facts.Title,
+                    CountedAsOwned = included && facts.Counts,
+                });
+            }
+
+            // Tags on entitlements that counted. These name the products those entitlements
+            // relate to, including the parent game of an add-on.
+            var ownedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in relevant)
+            {
+                CatalogFacts f;
+                if (item.tags == null
+                    || !detection.FactsByProduct.TryGetValue(item.productId ?? string.Empty, out f)
+                    || !f.Counts)
+                {
+                    continue;
+                }
+
+                foreach (var tag in item.tags)
+                {
+                    if (!string.IsNullOrEmpty(tag))
+                    {
+                        ownedTags.Add(tag);
+                    }
+                }
+            }
+
+            await MatchByTitleIdAsync(result, libraryPackageFamilyNames, titleIdCache, detection,
+                                      ownedTags, options, progress)
+                .ConfigureAwait(false);
 
             logger.Info($"Resolved {result.ExactGameIds.Count} package family name(s) and "
                         + $"{result.ConsoleTitleIds.Count} console title id(s).");
 
-            return result;
+            return detection;
         }
 
         private async Task<List<CollectionItem>> GetEntitlementsAsync(Action<string> progress)
@@ -245,7 +538,7 @@ namespace XboxOwnershipFilter.Services
                     var request = new CollectionsRequest
                     {
                         maxPageSize = 100,
-                        market = "US",
+                        market = Market,
                         productTypes = new List<string> { "Game", "Durable", "Application", "Pass" },
                         continuationToken = continuation,
                         beneficiaries = new List<Beneficiary>
@@ -307,7 +600,8 @@ namespace XboxOwnershipFilter.Services
         /// Needs no authentication, and bigIds accepts a comma-separated batch, so this is
         /// far cheaper than one request per game.
         /// </summary>
-        private async Task ResolveCatalogAsync(List<string> productIds, OwnershipSet result, Action<string> progress)
+        private async Task ResolveCatalogAsync(List<string> productIds, OwnershipSet result,
+            DetectionResult detection, Action<string> progress)
         {
             using (var http = new HttpClient())
             {
@@ -324,7 +618,7 @@ namespace XboxOwnershipFilter.Services
                     }
 
                     var url = CatalogUrl + "?bigIds=" + string.Join(",", batch)
-                              + "&market=US&languages=en-US&fieldsTemplate=details";
+                              + $"&market={Market}&languages=en-US&fieldsTemplate=details";
 
                     string text;
                     try
@@ -356,18 +650,296 @@ namespace XboxOwnershipFilter.Services
 
                     foreach (var product in parsed.Products)
                     {
-                        HarvestProduct(product, result);
+                        HarvestProduct(product, result, detection);
+                    }
+
+                    // A single bad id can make the whole batch return short, and the service
+                    // gives no indication which one. Retry the stragglers individually rather
+                    // than silently losing them.
+                    if (parsed.Products.Count < batch.Count)
+                    {
+                        var returned = new HashSet<string>(
+                            parsed.Products.Select(pr => pr.ProductId), StringComparer.OrdinalIgnoreCase);
+                        var missed = batch.Where(id => !returned.Contains(id)).ToList();
+
+                        logger.Warn($"Catalog batch returned {parsed.Products.Count} of {batch.Count}; "
+                                    + $"retrying {missed.Count} individually.");
+
+                        foreach (var id in missed)
+                        {
+                            await ResolveOneAsync(http, id, result, detection).ConfigureAwait(false);
+                        }
                     }
                 }
             }
         }
 
-        private static void HarvestProduct(CatalogProduct product, OwnershipSet result)
+        /// <summary>
+        /// Second pass for library entries that no entitlement matched by package family name.
+        ///
+        /// Editions are the problem this solves. Every edition of a game shares one
+        /// XboxTitleId but has its own package family name, so owning "Tamriel Unlimited
+        /// Imperial Edition" does not match a library entry imported as plain "The Elder
+        /// Scrolls Online". Looking the library entry up by its package family name yields
+        /// the title id, and that does match.
+        ///
+        /// Results are cached because the answer never changes and the lookup is one request
+        /// per game with no batch endpoint.
+        /// </summary>
+        private async Task MatchByTitleIdAsync(
+            OwnershipSet result,
+            IEnumerable<string> libraryPackageFamilyNames,
+            Dictionary<string, string> titleIdCache,
+            DetectionResult detection,
+            HashSet<string> ownedTags,
+            DetectionOptions options,
+            Action<string> progress)
         {
-            if (product == null)
+            if (libraryPackageFamilyNames == null)
             {
                 return;
             }
+
+            if (result.ConsoleTitleIds.Count == 0 && ownedTags.Count == 0)
+            {
+                return;
+            }
+
+            var cache = titleIdCache ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            var pending = libraryPackageFamilyNames
+                .Where(pfn => !string.IsNullOrEmpty(pfn)
+                              && !pfn.StartsWith("CONSOLE_", StringComparison.OrdinalIgnoreCase)
+                              && !result.ExactGameIds.Contains(pfn))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (pending.Count == 0)
+            {
+                return;
+            }
+
+            using (var http = new HttpClient())
+            {
+                http.Timeout = TimeSpan.FromSeconds(30);
+
+                for (var i = 0; i < pending.Count; i++)
+                {
+                    var pfn = pending[i];
+
+                    if (progress != null && i % 5 == 0)
+                    {
+                        progress($"Checking editions, {i + 1} of {pending.Count}...");
+                    }
+
+                    // The cache holds "titleId|legacyId,legacyId". Failures are never cached,
+                    // because a stored failure would skip the lookup forever and no later fix
+                    // to the matching logic could ever reach that game.
+                    string cached;
+                    LibraryProductIds ids = null;
+
+                    // The delimiter doubles as a format version. Entries written before legacy
+                    // ids were captured hold a bare title id, and accepting those would look
+                    // like a cache hit while silently supplying no legacy ids at all, which is
+                    // exactly what stopped this matching route from ever running.
+                    if (cache.TryGetValue(pfn, out cached)
+                        && !string.IsNullOrEmpty(cached)
+                        && cached.IndexOf('|') >= 0)
+                    {
+                        ids = new LibraryProductIds();
+                        var parts = cached.Split('|');
+                        ids.TitleId = parts[0];
+                        if (parts.Length > 1 && parts[1].Length > 0)
+                        {
+                            ids.LegacyIds.AddRange(parts[1].Split(','));
+                        }
+                    }
+                    else
+                    {
+                        ids = await LookupProductIdsAsync(http, pfn).ConfigureAwait(false);
+
+                        if (ids != null && (!string.IsNullOrEmpty(ids.TitleId) || ids.LegacyIds.Count > 0))
+                        {
+                            cache[pfn] = (ids.TitleId ?? string.Empty) + "|" + string.Join(",", ids.LegacyIds);
+                        }
+                    }
+
+                    var titleId = ids != null ? ids.TitleId : null;
+                    detection.LibraryTitleIdByPfn[pfn] = titleId ?? string.Empty;
+
+                    if (ids != null && ids.LegacyIds.Count > 0)
+                    {
+                        detection.LibraryLegacyIdsByPfn[pfn] = string.Join(" ", ids.LegacyIds);
+                    }
+
+                    // Route one: another edition of the same title.
+                    if (!string.IsNullOrEmpty(titleId) && result.ConsoleTitleIds.Contains(titleId))
+                    {
+                        result.ExactGameIds.Add(pfn);
+                        detection.EditionMatches.Add(pfn);
+
+                        string inherited;
+                        detection.ReasonByKey[pfn] = detection.ReasonByKey.TryGetValue(titleId, out inherited)
+                            ? inherited
+                            : OwnershipReason.Purchased.ToString();
+                        continue;
+                    }
+
+                    // Route two: an add-on you own names this game as its parent. Entitlements
+                    // carry the parent's legacy product id as a tag.
+                    if (!options.CountAddOnOwnership || ids == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var legacyId in ids.LegacyIds)
+                    {
+                        if (!ownedTags.Contains(legacyId))
+                        {
+                            continue;
+                        }
+
+                        result.ExactGameIds.Add(pfn);
+                        detection.AddOnMatches.Add(pfn);
+                        detection.ReasonByKey[pfn] = OwnershipReason.AddOnOwner.ToString();
+                        detection.Tally(OwnershipReason.AddOnOwner);
+                        break;
+                    }
+                }
+            }
+
+            if (detection.EditionMatches.Count > 0)
+            {
+                logger.Info($"Matched {detection.EditionMatches.Count} library entrie(s) to an "
+                            + "entitlement for a different edition of the same title.");
+            }
+        }
+
+        private class LibraryProductIds
+        {
+            public string TitleId { get; set; }
+            public List<string> LegacyIds { get; } = new List<string>();
+        }
+
+        private async Task<LibraryProductIds> LookupProductIdsAsync(HttpClient http, string packageFamilyName)
+        {
+            try
+            {
+                var url = "https://displaycatalog.mp.microsoft.com/v7.0/products/lookup"
+                          + $"?market={Market}&languages=en-US&alternateId=PackageFamilyName"
+                          + $"&value={Uri.EscapeDataString(packageFamilyName)}&fieldsTemplate=details";
+
+                var message = new HttpRequestMessage(HttpMethod.Get, url);
+                message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
+
+                var response = await http.SendAsync(message).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return null;
+                }
+
+                var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                var parsed = Serialization.FromJson<CatalogResponse>(text);
+
+                if (parsed == null || parsed.Products == null || parsed.Products.Count == 0)
+                {
+                    return null;
+                }
+
+                var alts = parsed.Products[0].AlternateIds;
+                if (alts == null)
+                {
+                    return null;
+                }
+
+                var ids = new LibraryProductIds();
+
+                foreach (var alt in alts)
+                {
+                    if (alt == null || string.IsNullOrEmpty(alt.Value))
+                    {
+                        continue;
+                    }
+
+                    if (alt.IdType == "XboxTitleId")
+                    {
+                        ids.TitleId = NormalizeTitleId(alt.Value);
+                    }
+                    else if (alt.IdType != null
+                             && alt.IdType.IndexOf("Legacy", StringComparison.OrdinalIgnoreCase) >= 0
+                             && alt.IdType.IndexOf("ProductId", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        // Entitlements carry these same identifiers as tags, which is how an
+                        // add-on names the game it belongs to.
+                        ids.LegacyIds.Add(alt.Value);
+                    }
+                }
+
+                return ids;
+            }
+            catch (Exception e)
+            {
+                logger.Error(e, $"Edition lookup failed for {packageFamilyName}.");
+                return null;
+            }
+        }
+
+        private async Task ResolveOneAsync(HttpClient http, string productId,
+            OwnershipSet result, DetectionResult detection)
+        {
+            try
+            {
+                var url = CatalogUrl + "?bigIds=" + productId
+                          + $"&market={Market}&languages=en-US&fieldsTemplate=details";
+
+                var message = new HttpRequestMessage(HttpMethod.Get, url);
+                message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
+
+                var response = await http.SendAsync(message).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    logger.Warn($"Catalog lookup for {productId} returned HTTP {(int)response.StatusCode}.");
+                    return;
+                }
+
+                var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                var parsed = Serialization.FromJson<CatalogResponse>(text);
+
+                if (parsed == null || parsed.Products == null || parsed.Products.Count == 0)
+                {
+                    logger.Warn($"Catalog has no product for {productId}.");
+                    return;
+                }
+
+                foreach (var product in parsed.Products)
+                {
+                    HarvestProduct(product, result, detection);
+                }
+            }
+            catch (Exception e)
+            {
+                logger.Error(e, $"Catalog lookup for {productId} failed.");
+            }
+        }
+
+        private static void HarvestProduct(CatalogProduct product, OwnershipSet result, DetectionResult detection)
+        {
+            if (product == null || string.IsNullOrEmpty(product.ProductId))
+            {
+                return;
+            }
+
+            var facts = new CatalogFacts();
+
+            if (product.LocalizedProperties != null && product.LocalizedProperties.Count > 0)
+            {
+                facts.Title = product.LocalizedProperties[0].ProductTitle;
+            }
+
+            facts.IsDemo = (product.Properties != null && product.Properties.IsDemo)
+                           || LooksLikeTrial(facts.Title);
+
+
 
             // Xbox title id lives in AlternateIds as an {IdType, Value} pair, not under
             // Properties, which is where it first looked like it should be.
@@ -377,7 +949,9 @@ namespace XboxOwnershipFilter.Services
                 {
                     if (alt != null && alt.IdType == "XboxTitleId" && !string.IsNullOrEmpty(alt.Value))
                     {
-                        result.ConsoleTitleIds.Add(alt.Value);
+                        var normalized = NormalizeTitleId(alt.Value);
+                        result.ConsoleTitleIds.Add(normalized);
+                        facts.XboxTitleId = normalized;
                     }
                 }
             }
@@ -387,12 +961,67 @@ namespace XboxOwnershipFilter.Services
             // path above is for.
             if (product.DisplaySkuAvailabilities == null)
             {
+                detection.FactsByProduct[product.ProductId] = facts;
                 return;
             }
 
             foreach (var availability in product.DisplaySkuAvailabilities)
             {
-                if (availability == null || availability.Sku == null || availability.Sku.Properties == null)
+                if (availability == null || availability.Sku == null)
+                {
+                    continue;
+                }
+
+                // A SKU with no Purchase action cannot be bought. It exists only to carry a
+                // licence granted some other way: Games with Gold, a promotion, a bundle.
+                // Entitlements pointing at such a SKU are not purchases, which is exactly the
+                // distinction Microsoft's own console UI draws between "Owned games" and
+                // "Games with Gold". The skuId itself carries no meaning across products,
+                // ASTRONEER's 0011 is licence-only while Craftopia's 0011 is purchasable, so
+                // the actions list is the only reliable signal.
+                if (!string.IsNullOrEmpty(availability.Sku.SkuId))
+                {
+                    var purchasable = false;
+
+                    if (availability.Availabilities != null)
+                    {
+                        foreach (var av in availability.Availabilities)
+                        {
+                            if (av == null)
+                            {
+                                continue;
+                            }
+
+                            if (av.Actions == null
+                                || !av.Actions.Contains("Purchase", StringComparer.OrdinalIgnoreCase))
+                            {
+                                // Non-purchase availabilities routinely list at zero because
+                                // they describe subscription or promotional access, so their
+                                // prices say nothing about whether the game is free.
+                                continue;
+                            }
+
+                            purchasable = true;
+
+                            if (av.OrderManagementData == null || av.OrderManagementData.Price == null)
+                            {
+                                continue;
+                            }
+
+                            facts.PriceKnown = true;
+
+                            var msrp = av.OrderManagementData.Price.MSRP;
+                            if (msrp > facts.HighestMsrp)
+                            {
+                                facts.HighestMsrp = msrp;
+                            }
+                        }
+                    }
+
+                    facts.PurchasableSkus[availability.Sku.SkuId] = purchasable;
+                }
+
+                if (availability.Sku.Properties == null)
                 {
                     continue;
                 }
@@ -402,6 +1031,10 @@ namespace XboxOwnershipFilter.Services
                 if (!string.IsNullOrEmpty(props.PackageFamilyName))
                 {
                     result.ExactGameIds.Add(props.PackageFamilyName);
+                    if (string.IsNullOrEmpty(facts.PackageFamilyName))
+                    {
+                        facts.PackageFamilyName = props.PackageFamilyName;
+                    }
                 }
 
                 if (props.Packages == null)
@@ -411,12 +1044,137 @@ namespace XboxOwnershipFilter.Services
 
                 foreach (var package in props.Packages)
                 {
-                    if (package != null && !string.IsNullOrEmpty(package.PackageFamilyName))
+                    if (package == null)
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(package.PackageFamilyName))
                     {
                         result.ExactGameIds.Add(package.PackageFamilyName);
+                        if (string.IsNullOrEmpty(facts.PackageFamilyName))
+                        {
+                            facts.PackageFamilyName = package.PackageFamilyName;
+                        }
+                    }
+
+                    // A product can ship separate PC and console builds. Recording which
+                    // platforms a SKU covers makes it possible to say why an entitlement did
+                    // not match the library entry in front of you.
+                    if (package.PlatformDependencies == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var dep in package.PlatformDependencies)
+                    {
+                        if (dep == null || string.IsNullOrEmpty(dep.PlatformName))
+                        {
+                            continue;
+                        }
+
+                        if (dep.PlatformName.IndexOf("Desktop", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            facts.HasPcBuild = true;
+                        }
+                        else if (dep.PlatformName.IndexOf("Xbox", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            facts.HasConsoleBuild = true;
+                        }
                     }
                 }
             }
+
+            // Free only when the catalog actually quoted a price and every purchasable SKU
+            // sells for nothing. Deciding per availability marked paid games free, because a
+            // single zero-priced entry is enough to be misleading.
+            facts.IsFree = facts.PriceKnown && facts.HighestMsrp == 0m;
+
+            detection.FactsByProduct[product.ProductId] = facts;
+        }
+
+        /// <summary>
+        /// Whether two entitlements arrived in the same transaction. A bundle grants
+        /// everything at once, within a fraction of a second in practice; the window here is
+        /// generous enough to absorb slow fulfilment without spanning separate purchases.
+        /// </summary>
+        /// <summary>
+        /// Xbox title ids are unsigned 32-bit, but the Store catalog serialises them as signed
+        /// integers, so anything above 2^31 comes back negative. The Elder Scrolls Online is
+        /// reported as -129071 where the real id is 4294838225. Playnite uses the unsigned
+        /// form, so without this the two can never be compared.
+        /// </summary>
+        private static string NormalizeTitleId(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return value;
+            }
+
+            long parsed;
+            if (!long.TryParse(value, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out parsed))
+            {
+                return value;
+            }
+
+            if (parsed < 0)
+            {
+                parsed += 4294967296L;
+            }
+
+            return parsed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private static bool TryParseUtc(string value, out DateTime result)
+        {
+            return DateTime.TryParse(value, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal
+                | System.Globalization.DateTimeStyles.AssumeUniversal, out result);
+        }
+
+        private static bool AcquiredTogether(string first, string second)
+        {
+            DateTime a, b;
+
+            if (!TryParseUtc(first, out a) || !TryParseUtc(second, out b))
+            {
+                // Without dates there is no evidence of a shared transaction, so decline
+                // rather than assume. A missed bundle costs one tick; a wrong one hides a
+                // giveaway inside the owned list where it is invisible.
+                return false;
+            }
+
+            return Math.Abs((a - b).TotalMinutes) <= 5;
+        }
+
+        /// <summary>
+        /// Fallback for products Microsoft has not flagged. Deliberately conservative: it
+        /// matches only whole words at a boundary, so "Betrayal" or "Trials Fusion" are not
+        /// caught by "beta" or "trial".
+        /// </summary>
+        private static bool LooksLikeTrial(string title)
+        {
+            if (string.IsNullOrEmpty(title))
+            {
+                return false;
+            }
+
+            var markers = new[] { " demo", " beta", " free trial", " open beta", " closed beta", " preview" };
+            var lower = " " + title.ToLowerInvariant();
+
+            foreach (var marker in markers)
+            {
+                if (lower.EndsWith(marker, StringComparison.Ordinal)
+                    || lower.Contains(marker + " ")
+                    || lower.Contains(marker + ":")
+                    || lower.Contains(marker + "-"))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         // ---------------------------------------------------------------- wire models
@@ -450,9 +1208,14 @@ namespace XboxOwnershipFilter.Services
             public string productId { get; set; }
             public string productKind { get; set; }
             public string productTitleId { get; set; }
+            public string skuId { get; set; }
+            public string skuType { get; set; }
+            public List<string> tags { get; set; }
             public string ownershipType { get; set; }
             public string status { get; set; }
+            public string startDate { get; set; }
             public string endDate { get; set; }
+            public string acquiredDate { get; set; }
         }
 
         private class CatalogResponse
@@ -465,6 +1228,18 @@ namespace XboxOwnershipFilter.Services
             public string ProductId { get; set; }
             public List<AlternateId> AlternateIds { get; set; }
             public List<SkuAvailability> DisplaySkuAvailabilities { get; set; }
+            public List<LocalizedProperty> LocalizedProperties { get; set; }
+            public ProductProperties Properties { get; set; }
+        }
+
+        private class ProductProperties
+        {
+            public bool IsDemo { get; set; }
+        }
+
+        private class LocalizedProperty
+        {
+            public string ProductTitle { get; set; }
         }
 
         private class AlternateId
@@ -476,10 +1251,29 @@ namespace XboxOwnershipFilter.Services
         private class SkuAvailability
         {
             public Sku Sku { get; set; }
+            public List<Availability> Availabilities { get; set; }
+        }
+
+        private class Availability
+        {
+            public List<string> Actions { get; set; }
+            public OrderManagementData OrderManagementData { get; set; }
+        }
+
+        private class OrderManagementData
+        {
+            public PriceData Price { get; set; }
+        }
+
+        private class PriceData
+        {
+            public decimal ListPrice { get; set; }
+            public decimal MSRP { get; set; }
         }
 
         private class Sku
         {
+            public string SkuId { get; set; }
             public SkuProperties Properties { get; set; }
         }
 
@@ -492,6 +1286,13 @@ namespace XboxOwnershipFilter.Services
         private class PackageInfo
         {
             public string PackageFamilyName { get; set; }
+            public List<PlatformDependency> PlatformDependencies { get; set; }
+        }
+
+        private class PlatformDependency
+        {
+            /// <summary>Windows.Desktop for PC builds, Windows.Xbox for console builds.</summary>
+            public string PlatformName { get; set; }
         }
     }
 }

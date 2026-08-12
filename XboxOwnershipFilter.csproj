@@ -60,6 +60,8 @@
     <Compile Include="Models\FilterAction.cs" />
     <Compile Include="Models\ManagedState.cs" />
     <Compile Include="Models\OwnershipSet.cs" />
+    <Compile Include="Models\DetectionResult.cs" />
+    <Compile Include="Models\DetectionOptions.cs" />
     <Compile Include="Services\IOwnershipSource.cs" />
     <Compile Include="Services\ManualOwnershipSource.cs" />
     <Compile Include="Services\EntitlementOwnershipSource.cs" />
@@ -70,11 +72,19 @@
     <Compile Include="Settings\FilterSettings.cs" />
     <Compile Include="Settings\FilterSettingsViewModel.cs" />
     <Compile Include="ViewModels\ManagerViewModel.cs" />
+    <Compile Include="ViewModels\DetectionResultViewModel.cs" />
+    <Compile Include="ViewModels\DetectionOptionsViewModel.cs" />
     <Compile Include="Settings\FilterSettingsView.xaml.cs">
       <DependentUpon>FilterSettingsView.xaml</DependentUpon>
     </Compile>
     <Compile Include="Views\ManagerView.xaml.cs">
       <DependentUpon>ManagerView.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\DetectionResultView.xaml.cs">
+      <DependentUpon>DetectionResultView.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\DetectionOptionsView.xaml.cs">
+      <DependentUpon>DetectionOptionsView.xaml</DependentUpon>
     </Compile>
   </ItemGroup>
 
@@ -91,16 +101,24 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
+    <Page Include="Views\DetectionResultView.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="Views\DetectionOptionsView.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
   </ItemGroup>
 
   <ItemGroup>
     <None Include="Localization\*.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
     <None Include="extension.yaml">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
     <None Include="icon.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

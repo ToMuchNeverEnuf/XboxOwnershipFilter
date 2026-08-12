@@ -7,4 +7,6 @@ Type: GenericPlugin
 Icon: icon.png
 Links:
   - Name: Source
-    Url: https://github.com/REPLACE_ME/XboxOwnershipFilter
+    Url: https://github.com/cgelinskey/XboxOwnershipFilter
+  - Name: Report an issue
+    Url: https://github.com/cgelinskey/XboxOwnershipFilter/issues

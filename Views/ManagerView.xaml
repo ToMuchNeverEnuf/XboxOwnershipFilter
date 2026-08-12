@@ -68,13 +68,54 @@
                           ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding OwnedConsoleChoice}" />
 
                 <TextBlock Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0"
-                           Text="Not owned (Game Pass):" />
+                           Text="Game Pass (not owned):" />
                 <ComboBox Grid.Row="3" Grid.Column="1"
                           ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding NotOwnedChoice}" />
 
-                <TextBlock Grid.Row="4" Grid.ColumnSpan="2" Margin="0,8,0,0"
-                           Style="{StaticResource DimText}"
-                           Text="Console-only titles cannot be installed here but remain playable on a console. Cloud streaming eligibility is not exposed by any Xbox or Store API, so it is not a separate category." />
+                <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Margin="0,10,0,0">
+                    <CheckBox Content="Count detected Xbox entitlements as ownership"
+                              IsChecked="{Binding UseAutoDetection}" />
+                    <TextBlock Style="{StaticResource DimText}" Margin="0,4,0,0"
+                               Text="{Binding DetectionHint}" />
+                    <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" FontWeight="SemiBold"
+                               Foreground="{DynamicResource WarningBrush}"
+                               Text="{Binding ContaminationWarning}" />
+                    <TextBlock Style="{StaticResource DimText}" Margin="0,6,0,0"
+                               Text="Console-only titles cannot be installed here but remain playable on a console. Cloud streaming eligibility is not exposed by any Xbox or Store API, so it is not a separate category." />
+
+                    <Expander Header="Advanced" Margin="0,10,0,0">
+                        <StackPanel Margin="14,8,0,0">
+                            <DockPanel Margin="0,0,0,8">
+                                <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,8,0"
+                                           Text="Store region:" />
+                                <TextBox Width="56" HorizontalAlignment="Left" MaxLength="2"
+                                         Text="{Binding MarketCode, UpdateSourceTrigger=LostFocus}" />
+                            </DockPanel>
+                            <TextBlock Style="{StaticResource DimText}" Margin="0,0,0,10"
+                                       Text="Two-letter country code used for Store lookups. Pricing and availability are regional, so the wrong region can misreport which games are free to play." />
+
+                            <CheckBox IsChecked="{Binding AllowExclude}" Content="Allow the Exclude action" />
+                            <TextBlock Margin="0,2,0,10" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource WarningBrush}"
+                                       Text="Exclude deletes library entries and adds them to Playnite's import exclusion list. They can be restored from the Excluded games tab, playtime included, but only after an Xbox library refresh. Hide and tag gives the same visual result without deleting anything." />
+
+                            <TextBlock Margin="0,4,0,4" Text="Start over:" />
+                            <WrapPanel>
+                                <Button Content="Clear vetoes" Padding="8,4" Margin="0,0,4,4"
+                                        ToolTip="Clear every game you marked as not owned"
+                                        Command="{Binding ResetVetoesCommand}" />
+                                <Button Content="Clear manual ticks" Padding="8,4" Margin="0,0,4,4"
+                                        ToolTip="Clear every game you manually ticked as owned"
+                                        Command="{Binding ResetManualCommand}" />
+                                <Button Content="Discard detection" Padding="8,4" Margin="0,0,0,4"
+                                        ToolTip="Discard the cached detection result"
+                                        Command="{Binding ResetDetectionCommand}" />
+                            </WrapPanel>
+                            <TextBlock Style="{StaticResource DimText}" Margin="0,2,0,0"
+                                       Text="None of these touch your library. They only clear this plugin's own records." />
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
 
                 <TextBlock Grid.Row="5" Grid.ColumnSpan="2" Margin="0,8,0,0" TextWrapping="Wrap"
                            FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}"
@@ -122,7 +163,9 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
-                            <DataGridTextColumn Header="Category" Width="95" Binding="{Binding CategoryLabel}" />
+                            <DataGridTextColumn Header="Category" Width="105" Binding="{Binding CategoryLabel}" />
+                            <DataGridTextColumn Header="Source" Width="95" Binding="{Binding SourceLabel}" />
+                            <DataGridTextColumn Header="Why" Width="105" Binding="{Binding ReasonLabel}" />
                             <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
                         </DataGrid.Columns>
                     </DataGrid>
@@ -166,7 +209,9 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
-                            <DataGridTextColumn Header="Category" Width="95" Binding="{Binding CategoryLabel}" />
+                            <DataGridTextColumn Header="Category" Width="105" Binding="{Binding CategoryLabel}" />
+                            <DataGridTextColumn Header="Source" Width="95" Binding="{Binding SourceLabel}" />
+                            <DataGridTextColumn Header="Why" Width="105" Binding="{Binding ReasonLabel}" />
                             <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
                         </DataGrid.Columns>
                     </DataGrid>
@@ -281,16 +326,31 @@
         </TabControl>
 
         <DockPanel Grid.Row="3" Margin="0,10,0,0">
-            <Button DockPanel.Dock="Left" Content="Preview changes" Padding="12,4"
-                    Command="{Binding PreviewCommand}" />
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="Save and apply" Padding="16,4" Margin="0,0,8,0"
+            <!-- Save and Cancel are docked first so they always keep their width; the
+                 secondary controls wrap into whatever space is left. -->
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
+                <Button Content="Save and apply" Padding="14,4" Margin="0,0,8,0" IsDefault="True"
                         Command="{Binding SaveCommand}"
                         CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}" />
-                <Button Content="Cancel" Padding="16,4"
+                <Button Content="Cancel" Padding="14,4" IsCancel="True"
                         Command="{Binding CancelCommand}"
                         CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}" />
             </StackPanel>
+
+            <WrapPanel Orientation="Horizontal">
+                <Button Content="Preview changes" Padding="12,4" Margin="0,0,12,4"
+                        Command="{Binding PreviewCommand}" />
+                <Button Content="Detection report" Padding="8,4" Margin="0,0,4,4"
+                        ToolTip="Every entitlement, with the SKU and reason behind each verdict"
+                        Command="{Binding OpenDetectionReportCommand}" />
+                <Button Content="Why not matched" Padding="8,4" Margin="0,0,4,4"
+                        ToolTip="Library entries detection could not account for, and what it tried"
+                        Command="{Binding OpenUnmatchedReportCommand}" />
+                <Button Content="Change log" Padding="8,4" Margin="0,0,16,4"
+                        ToolTip="Every change this plugin has made to your library"
+                        Command="{Binding OpenChangeLogCommand}" />
+
+            </WrapPanel>
         </DockPanel>
     </Grid>
 </UserControl>

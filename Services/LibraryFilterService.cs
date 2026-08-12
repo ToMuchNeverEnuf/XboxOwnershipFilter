@@ -68,8 +68,16 @@ namespace XboxOwnershipFilter.Services
             return game.GameId?.StartsWith("CONSOLE_", StringComparison.OrdinalIgnoreCase) == true;
         }
 
-        public static PlayabilityCategory Classify(Game game, OwnershipSet owned)
+        public static PlayabilityCategory Classify(Game game, OwnershipSet owned, HashSet<string> notOwnedOverride)
         {
+            // The user's veto beats every source. A false positive the user has corrected
+            // must not come back on the next detection run.
+            if (notOwnedOverride != null && !string.IsNullOrEmpty(game.GameId)
+                && notOwnedOverride.Contains(game.GameId))
+            {
+                return PlayabilityCategory.NotOwned;
+            }
+
             if (string.IsNullOrEmpty(game.GameId) || owned == null || !owned.Matches(game.GameId))
             {
                 return PlayabilityCategory.NotOwned;
@@ -135,11 +143,13 @@ namespace XboxOwnershipFilter.Services
                     continue;
                 }
 
-                var category = Classify(game, owned);
+                var category = Classify(game, owned, store.State.NotOwnedOverride);
 
+                var vetoed = store.State.NotOwnedOverride.Contains(game.GameId);
                 var inManual = manual.Matches(game.GameId);
                 var inDetected = detected.Matches(game.GameId);
-                var ownedBy = inManual && inDetected ? "Both"
+                var ownedBy = vetoed ? "UserSaysNo"
+                    : inManual && inDetected ? "Both"
                     : inManual ? "Manual"
                     : inDetected ? "Detected"
                     : "None";
@@ -210,7 +220,7 @@ namespace XboxOwnershipFilter.Services
 
             foreach (var game in toRestore)
             {
-                var row = AuditRow.From(game, Classify(game, owned), "Restore");
+                var row = AuditRow.From(game, Classify(game, owned, store.State.NotOwnedOverride), "Restore");
                 row.Action = "Restore";
                 row.StateAfter = "Visible";
                 auditRows.Add(row);
@@ -562,12 +572,17 @@ namespace XboxOwnershipFilter.Services
         /// <summary>
         /// Records a detection result. Purely additive: this never touches the manual list.
         /// </summary>
-        public void SaveDetection(OwnershipSet detected)
+        public void SaveDetection(DetectionResult result)
         {
-            if (detected == null)
+            if (result == null || result.Set == null)
             {
                 return;
             }
+
+            var detected = result.Set;
+
+            store.State.DetectedReasons = new Dictionary<string, string>(
+                result.ReasonByKey, StringComparer.OrdinalIgnoreCase);
 
             store.State.Detected = detected;
             store.State.LastDetectionUtc = DateTime.UtcNow;
