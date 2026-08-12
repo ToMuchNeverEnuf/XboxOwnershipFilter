@@ -244,6 +244,16 @@ namespace XboxOwnershipFilter.Services
                 return string.Empty;
             }
 
+            // Game titles are external data and these files get opened in Excel. A title
+            // beginning with = + - or @ would be interpreted as a formula there, which is a
+            // classic injection vector; the apostrophe forces spreadsheet apps to read it as
+            // text. CSV quoting alone does not prevent this.
+            var first = value[0];
+            if (first == '=' || first == '+' || first == '-' || first == '@')
+            {
+                value = "'" + value;
+            }
+
             if (value.IndexOfAny(new[] { ',', '"', '\n', '\r' }) < 0)
             {
                 return value;

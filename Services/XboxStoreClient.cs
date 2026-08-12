@@ -58,10 +58,133 @@ namespace XboxOwnershipFilter.Services
         /// </summary>
         private string ticket;
 
+        /// <summary>
+        /// One client for the lifetime of the plugin. Creating an HttpClient per operation
+        /// leaks sockets under repeated use and makes timeouts and retry behaviour impossible
+        /// to configure in one place.
+        /// </summary>
+        private static readonly HttpClient http = CreateClient();
+
+        private static HttpClient CreateClient()
+        {
+            var client = new HttpClient();
+            client.Timeout = TimeSpan.FromSeconds(60);
+            client.DefaultRequestHeaders.TryAddWithoutValidation(
+                "User-Agent", "XboxOwnershipFilter/1.2 (Playnite extension)");
+            return client;
+        }
+
+        /// <summary>
+        /// Sends a request, honouring rate limiting rather than hammering through it.
+        ///
+        /// 429 with Retry-After is Microsoft explicitly asking for a pause; ignoring it risks
+        /// the account being throttled harder. Server errors and timeouts back off
+        /// exponentially. Client errors other than 429 are not retried, because a malformed
+        /// request will fail identically the second time.
+        ///
+        /// The factory rebuilds the request each attempt: an HttpRequestMessage cannot be
+        /// sent twice.
+        /// </summary>
+        private static async Task<HttpResponseMessage> SendWithRetryAsync(
+            Func<HttpRequestMessage> factory, int maxAttempts = 4)
+        {
+            HttpResponseMessage response = null;
+
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                TimeSpan wait;
+
+                try
+                {
+                    if (response != null)
+                    {
+                        response.Dispose();
+                    }
+
+                    response = await http.SendAsync(factory()).ConfigureAwait(false);
+
+                    if (response.IsSuccessStatusCode || attempt == maxAttempts)
+                    {
+                        return response;
+                    }
+
+                    var code = (int)response.StatusCode;
+                    var retryable = code == 429 || code == 408 || code >= 500;
+
+                    if (!retryable)
+                    {
+                        return response;
+                    }
+
+                    wait = TimeSpan.FromSeconds(Math.Pow(2, attempt));
+
+                    if (code == 429 && response.Headers.RetryAfter != null)
+                    {
+                        if (response.Headers.RetryAfter.Delta.HasValue)
+                        {
+                            wait = response.Headers.RetryAfter.Delta.Value;
+                        }
+                        else if (response.Headers.RetryAfter.Date.HasValue)
+                        {
+                            var until = response.Headers.RetryAfter.Date.Value - DateTimeOffset.UtcNow;
+                            if (until > TimeSpan.Zero)
+                            {
+                                wait = until;
+                            }
+                        }
+                    }
+
+                    if (wait > TimeSpan.FromSeconds(60))
+                    {
+                        wait = TimeSpan.FromSeconds(60);
+                    }
+
+                    logger.Warn($"HTTP {code}; retrying in {wait.TotalSeconds:0}s "
+                                + $"(attempt {attempt} of {maxAttempts}).");
+                }
+                catch (Exception) when (attempt < maxAttempts)
+                {
+                    wait = TimeSpan.FromSeconds(Math.Pow(2, attempt));
+                    logger.Warn($"Request failed; retrying in {wait.TotalSeconds:0}s "
+                                + $"(attempt {attempt} of {maxAttempts}).");
+                }
+
+                await Task.Delay(wait).ConfigureAwait(false);
+            }
+
+            return response;
+        }
+
         public XboxStoreClient(IPlayniteAPI api, Func<string> getMarket)
         {
             this.api = api;
             this.getMarket = getMarket;
+        }
+
+        /// <summary>
+        /// Recognises the OAuth completion redirect structurally. Substring matching on
+        /// "access_token=" would accept any page that happens to contain those characters;
+        /// the token should only ever be read from Microsoft's own completion URL.
+        /// </summary>
+        private static bool IsAuthRedirect(string url)
+        {
+            Uri uri;
+            if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url, UriKind.Absolute, out uri))
+            {
+                return false;
+            }
+
+            return string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
+                   && string.Equals(uri.Host, "login.live.com", StringComparison.OrdinalIgnoreCase)
+                   && string.Equals(uri.AbsolutePath, "/oauth20_desktop.srf", StringComparison.OrdinalIgnoreCase)
+                   && uri.Fragment.IndexOf("access_token=", StringComparison.Ordinal) >= 0;
+        }
+
+        private static HttpRequestMessage BuildCatalogRequest(string url)
+        {
+            var message = new HttpRequestMessage(HttpMethod.Get, url);
+            message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
+            return message;
         }
 
         private string Market
@@ -78,6 +201,21 @@ namespace XboxOwnershipFilter.Services
         public void ClearTicket()
         {
             ticket = null;
+        }
+
+        /// <summary>
+        /// Microsoft's own sign-out endpoint for this client. Visiting it ends the session at
+        /// Microsoft's end, which is what deleting local cookies alone cannot do: the account
+        /// chooser keeps offering the account because the server still remembers it.
+        /// </summary>
+        public static string LogoutUrl
+        {
+            get
+            {
+                return "https://login.live.com/oauth20_logout.srf"
+                       + "?client_id=" + Uri.EscapeDataString(ClientId)
+                       + "&redirect_uri=" + Uri.EscapeDataString(RedirectUri);
+            }
         }
 
         /// <summary>
@@ -103,6 +241,7 @@ namespace XboxOwnershipFilter.Services
             var authUrl = "https://login.live.com/oauth20_authorize.srf?" + string.Join("&", query);
             var captured = string.Empty;
 
+            using (var signal = new System.Threading.ManualResetEventSlim(false))
             using (var view = api.WebViews.CreateView(490, 600))
             {
                 view.LoadingChanged += (s, e) =>
@@ -117,9 +256,10 @@ namespace XboxOwnershipFilter.Services
                         return;
                     }
 
-                    if (!string.IsNullOrEmpty(url) && url.IndexOf("access_token=", StringComparison.Ordinal) >= 0)
+                    if (IsAuthRedirect(url))
                     {
                         captured = url;
+                        signal.Set();
                         view.Close();
                     }
                 };
@@ -129,14 +269,10 @@ namespace XboxOwnershipFilter.Services
                 if (silentOnly)
                 {
                     // Cookies persist between sessions, so an already-signed-in account is
-                    // usually redirected straight through without any interaction. Give that
-                    // a moment to happen before deciding a prompt is required.
-                    for (var i = 0; i < 40 && string.IsNullOrEmpty(captured); i++)
-                    {
-                        System.Threading.Thread.Sleep(250);
-                    }
-
-                    if (string.IsNullOrEmpty(captured))
+                    // usually redirected straight through without any interaction. Wait on a
+                    // signal rather than sleeping in a loop: the redirect is normally under a
+                    // second, and polling made the shortest case as slow as the longest.
+                    if (!signal.Wait(TimeSpan.FromSeconds(12)))
                     {
                         logger.Info("Silent sign-in did not complete; interactive login needed.");
                         return false;
@@ -202,12 +338,15 @@ namespace XboxOwnershipFilter.Services
                 throw new InvalidOperationException("Not signed in.");
             }
 
-            var items = await GetEntitlementsAsync(progress).ConfigureAwait(false);
             options = options ?? new DetectionOptions();
 
             var detection = new DetectionResult();
             detection.Options = options.Clone();
             var result = detection.Set;
+
+            // Created before fetching, because pagination records into it whether the page
+            // limit was hit, which is part of deciding whether this run is complete.
+            var items = await GetEntitlementsAsync(detection, progress).ConfigureAwait(false);
 
             // Only these kinds can plausibly be a game in the library. Consumables and passes
             // are filtered out; a Pass entitlement is the Game Pass subscription itself and
@@ -234,6 +373,199 @@ namespace XboxOwnershipFilter.Services
                 .ToList();
 
             await ResolveCatalogAsync(productIds, result, detection, progress).ConfigureAwait(false);
+
+            var ownedTags = ClassifyEntitlements(items, relevant, options, detection);
+
+            await MatchByTitleIdAsync(result, libraryPackageFamilyNames, titleIdCache, detection,
+                                      ownedTags, options, progress)
+                .ConfigureAwait(false);
+
+            logger.Info($"Resolved {result.ExactGameIds.Count} package family name(s) and "
+                        + $"{result.ConsoleTitleIds.Count} console title id(s).");
+
+            return detection;
+        }
+
+        private async Task<List<CollectionItem>> GetEntitlementsAsync(DetectionResult detection, Action<string> progress)
+        {
+            var all = new List<CollectionItem>();
+            string continuation = null;
+            var page = 0;
+
+            do
+            {
+                page++;
+                if (progress != null)
+                {
+                    progress($"Reading entitlements, page {page}...");
+                }
+
+                var request = new CollectionsRequest
+                {
+                    maxPageSize = 100,
+                    market = Market,
+                    productTypes = new List<string> { "Game", "Durable", "Application", "Pass" },
+                    continuationToken = continuation,
+                    beneficiaries = new List<Beneficiary>
+                    {
+                        new Beneficiary
+                        {
+                            identitytype = "msa",
+                            identityValue = ticket,
+                            localTicketReference = "1",
+                        }
+                    },
+                };
+
+                // Serialized rather than hand-built, because continuation tokens contain
+                // characters that must be escaped.
+                var body = Serialization.ToJson(request);
+
+                // Rebuilt per attempt because a request message cannot be sent twice, and
+                // the retry helper may need several. The ticket stays in the body throughout;
+                // it never appears in a URL where it could reach a log or an exception message.
+                var response = await SendWithRetryAsync(() =>
+                {
+                    var message = new HttpRequestMessage(HttpMethod.Post, CollectionsUrl);
+                    message.Content = new StringContent(body, Encoding.UTF8, "application/json");
+                    message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
+                    message.Headers.TryAddWithoutValidation("Accept-Language", "en-US");
+                    return message;
+                }).ConfigureAwait(false);
+
+                if (response == null)
+                {
+                    throw new Exception("Collections query failed: no response.");
+                }
+
+                var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    // Deliberately not logging the body: a failure response can echo
+                    // request content, and the request contains the ticket.
+                    throw new Exception($"Collections query failed with HTTP {(int)response.StatusCode}.");
+                }
+
+                var parsed = Serialization.FromJson<CollectionsResponse>(text);
+                if (parsed == null)
+                {
+                    break;
+                }
+
+                if (parsed.items != null)
+                {
+                    all.AddRange(parsed.items);
+                }
+
+                continuation = parsed.continuationToken;
+            }
+            while (!string.IsNullOrEmpty(continuation) && page < MaxPages);
+        
+
+
+            if (page >= MaxPages)
+            {
+                detection.HitPageLimit = true;
+                logger.Warn($"Stopped paging at {MaxPages} pages; results may be incomplete.");
+            }
+
+            return all;
+        }
+
+        /// <summary>
+        /// Batch-resolves Store product ids into package family names and Xbox title ids.
+        /// Needs no authentication, and bigIds accepts a comma-separated batch, so this is
+        /// far cheaper than one request per game.
+        /// </summary>
+        private async Task ResolveCatalogAsync(List<string> productIds, OwnershipSet result,
+            DetectionResult detection, Action<string> progress)
+        {
+            for (var offset = 0; offset < productIds.Count; offset += CatalogBatchSize)
+            {
+                var batch = productIds.Skip(offset).Take(CatalogBatchSize).ToList();
+
+                if (progress != null)
+                {
+                    progress($"Resolving catalog entries {offset + 1} to "
+                             + $"{Math.Min(offset + CatalogBatchSize, productIds.Count)} of {productIds.Count}...");
+                }
+
+                var url = CatalogUrl + "?bigIds=" + string.Join(",", batch)
+                          + $"&market={Market}&languages=en-US&fieldsTemplate=details";
+
+                string text;
+                try
+                {
+                    var response = await SendWithRetryAsync(() => BuildCatalogRequest(url)).ConfigureAwait(false);
+                    if (response == null || !response.IsSuccessStatusCode)
+                    {
+                        detection.CatalogFailures += batch.Count;
+                        logger.Warn($"Catalog batch at offset {offset} failed"
+                                    + (response != null ? $" (HTTP {(int)response.StatusCode})" : string.Empty) + ".");
+                        continue;
+                    }
+
+                    text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    // One bad batch should not abandon the rest, but the run must remember
+                    // it is missing data, or a network blip becomes a persistent false
+                    // negative the moment this snapshot replaces the previous one.
+                    detection.CatalogFailures += batch.Count;
+                    logger.Error(e, $"Catalog batch at offset {offset} failed.");
+                    continue;
+                }
+
+                var parsed = Serialization.FromJson<CatalogResponse>(text);
+                if (parsed == null || parsed.Products == null)
+                {
+                    continue;
+                }
+
+                foreach (var product in parsed.Products)
+                {
+                    HarvestProduct(product, result, detection);
+                }
+
+                // A single bad id can make the whole batch return short, and the service
+                // gives no indication which one. Retry the stragglers individually rather
+                // than silently losing them.
+                if (parsed.Products.Count < batch.Count)
+                {
+                    var returned = new HashSet<string>(
+                        parsed.Products.Select(pr => pr.ProductId), StringComparer.OrdinalIgnoreCase);
+                    var missed = batch.Where(id => !returned.Contains(id)).ToList();
+
+                    logger.Warn($"Catalog batch returned {parsed.Products.Count} of {batch.Count}; "
+                                + $"retrying {missed.Count} individually.");
+
+                    foreach (var id in missed)
+                    {
+                        await ResolveOneAsync(id, result, detection).ConfigureAwait(false);
+                    }
+                }
+            }
+        
+
+        }
+
+
+        /// <summary>
+        /// The classification engine, separated from the network code so it can be run
+        /// against manufactured data. Given raw entitlements and the catalog facts already
+        /// gathered in <paramref name="detection"/>, it decides a reason for every item,
+        /// fills the owned set, writes the per-entitlement report rows, and returns the tags
+        /// carried by owned entitlements for the add-on matching pass.
+        /// </summary>
+        internal static HashSet<string> ClassifyEntitlements(
+            List<CollectionItem> items,
+            List<CollectionItem> relevant,
+            DetectionOptions options,
+            DetectionResult detection)
+        {
+            var result = detection.Set;
 
             // Tag groups link the pieces of a single purchase together: a deluxe edition and
             // everything it granted share a tag, and so do the episodes of a season pass. That
@@ -340,7 +672,26 @@ namespace XboxOwnershipFilter.Services
                     // for nothing rather than granted, so testing price first would relabel
                     // Games with Gold titles as free whenever their catalog entry happened to
                     // quote a zero.
-                    reason = facts.IsFree ? OwnershipReason.FreeToPlay : OwnershipReason.Purchased;
+                    //
+                    // Delisted is split out rather than reported as Purchased: when no SKU of
+                    // the product can be bought, ownership is being assumed, not proven, and
+                    // the report should not claim more certainty than the data supports.
+                    var anyKnown = false;
+                    var anyPurchasable = false;
+
+                    foreach (var pair in facts.PurchasableSkus)
+                    {
+                        anyKnown = true;
+                        if (pair.Value)
+                        {
+                            anyPurchasable = true;
+                            break;
+                        }
+                    }
+
+                    reason = anyKnown && !anyPurchasable ? OwnershipReason.Delisted
+                        : facts.IsFree ? OwnershipReason.FreeToPlay
+                        : OwnershipReason.Purchased;
                 }
                 else
                 {
@@ -409,6 +760,7 @@ namespace XboxOwnershipFilter.Services
 
                 var counts =
                     reason == OwnershipReason.Purchased
+                    || reason == OwnershipReason.Delisted
                     || (reason == OwnershipReason.BundleComponent && options.CountBundleComponents)
                     || (reason == OwnershipReason.FreeToPlay && options.CountFreeToPlay)
                     || (reason == OwnershipReason.LicenceGrant && options.CountLicenceGrants)
@@ -507,171 +859,7 @@ namespace XboxOwnershipFilter.Services
                 }
             }
 
-            await MatchByTitleIdAsync(result, libraryPackageFamilyNames, titleIdCache, detection,
-                                      ownedTags, options, progress)
-                .ConfigureAwait(false);
-
-            logger.Info($"Resolved {result.ExactGameIds.Count} package family name(s) and "
-                        + $"{result.ConsoleTitleIds.Count} console title id(s).");
-
-            return detection;
-        }
-
-        private async Task<List<CollectionItem>> GetEntitlementsAsync(Action<string> progress)
-        {
-            var all = new List<CollectionItem>();
-            string continuation = null;
-            var page = 0;
-
-            using (var http = new HttpClient())
-            {
-                http.Timeout = TimeSpan.FromSeconds(90);
-
-                do
-                {
-                    page++;
-                    if (progress != null)
-                    {
-                        progress($"Reading entitlements, page {page}...");
-                    }
-
-                    var request = new CollectionsRequest
-                    {
-                        maxPageSize = 100,
-                        market = Market,
-                        productTypes = new List<string> { "Game", "Durable", "Application", "Pass" },
-                        continuationToken = continuation,
-                        beneficiaries = new List<Beneficiary>
-                        {
-                            new Beneficiary
-                            {
-                                identitytype = "msa",
-                                identityValue = ticket,
-                                localTicketReference = "1",
-                            }
-                        },
-                    };
-
-                    // Serialized rather than hand-built, because continuation tokens contain
-                    // characters that must be escaped.
-                    var body = Serialization.ToJson(request);
-
-                    var message = new HttpRequestMessage(HttpMethod.Post, CollectionsUrl);
-                    message.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                    message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
-                    message.Headers.TryAddWithoutValidation("Accept-Language", "en-US");
-
-                    var response = await http.SendAsync(message).ConfigureAwait(false);
-                    var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        // Deliberately not logging the body: a failure response can echo
-                        // request content, and the request contains the ticket.
-                        throw new Exception($"Collections query failed with HTTP {(int)response.StatusCode}.");
-                    }
-
-                    var parsed = Serialization.FromJson<CollectionsResponse>(text);
-                    if (parsed == null)
-                    {
-                        break;
-                    }
-
-                    if (parsed.items != null)
-                    {
-                        all.AddRange(parsed.items);
-                    }
-
-                    continuation = parsed.continuationToken;
-                }
-                while (!string.IsNullOrEmpty(continuation) && page < MaxPages);
-            }
-
-            if (page >= MaxPages)
-            {
-                logger.Warn($"Stopped paging at {MaxPages} pages; results may be incomplete.");
-            }
-
-            return all;
-        }
-
-        /// <summary>
-        /// Batch-resolves Store product ids into package family names and Xbox title ids.
-        /// Needs no authentication, and bigIds accepts a comma-separated batch, so this is
-        /// far cheaper than one request per game.
-        /// </summary>
-        private async Task ResolveCatalogAsync(List<string> productIds, OwnershipSet result,
-            DetectionResult detection, Action<string> progress)
-        {
-            using (var http = new HttpClient())
-            {
-                http.Timeout = TimeSpan.FromSeconds(60);
-
-                for (var offset = 0; offset < productIds.Count; offset += CatalogBatchSize)
-                {
-                    var batch = productIds.Skip(offset).Take(CatalogBatchSize).ToList();
-
-                    if (progress != null)
-                    {
-                        progress($"Resolving catalog entries {offset + 1} to "
-                                 + $"{Math.Min(offset + CatalogBatchSize, productIds.Count)} of {productIds.Count}...");
-                    }
-
-                    var url = CatalogUrl + "?bigIds=" + string.Join(",", batch)
-                              + $"&market={Market}&languages=en-US&fieldsTemplate=details";
-
-                    string text;
-                    try
-                    {
-                        var message = new HttpRequestMessage(HttpMethod.Get, url);
-                        message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
-
-                        var response = await http.SendAsync(message).ConfigureAwait(false);
-                        if (!response.IsSuccessStatusCode)
-                        {
-                            logger.Warn($"Catalog batch at offset {offset} returned HTTP {(int)response.StatusCode}.");
-                            continue;
-                        }
-
-                        text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    }
-                    catch (Exception e)
-                    {
-                        // One bad batch should not abandon the rest.
-                        logger.Error(e, $"Catalog batch at offset {offset} failed.");
-                        continue;
-                    }
-
-                    var parsed = Serialization.FromJson<CatalogResponse>(text);
-                    if (parsed == null || parsed.Products == null)
-                    {
-                        continue;
-                    }
-
-                    foreach (var product in parsed.Products)
-                    {
-                        HarvestProduct(product, result, detection);
-                    }
-
-                    // A single bad id can make the whole batch return short, and the service
-                    // gives no indication which one. Retry the stragglers individually rather
-                    // than silently losing them.
-                    if (parsed.Products.Count < batch.Count)
-                    {
-                        var returned = new HashSet<string>(
-                            parsed.Products.Select(pr => pr.ProductId), StringComparer.OrdinalIgnoreCase);
-                        var missed = batch.Where(id => !returned.Contains(id)).ToList();
-
-                        logger.Warn($"Catalog batch returned {parsed.Products.Count} of {batch.Count}; "
-                                    + $"retrying {missed.Count} individually.");
-
-                        foreach (var id in missed)
-                        {
-                            await ResolveOneAsync(http, id, result, detection).ConfigureAwait(false);
-                        }
-                    }
-                }
-            }
+            return ownedTags;
         }
 
         /// <summary>
@@ -719,94 +907,91 @@ namespace XboxOwnershipFilter.Services
                 return;
             }
 
-            using (var http = new HttpClient())
+            for (var i = 0; i < pending.Count; i++)
             {
-                http.Timeout = TimeSpan.FromSeconds(30);
+                var pfn = pending[i];
 
-                for (var i = 0; i < pending.Count; i++)
+                if (progress != null && i % 5 == 0)
                 {
-                    var pfn = pending[i];
+                    progress($"Checking editions, {i + 1} of {pending.Count}...");
+                }
 
-                    if (progress != null && i % 5 == 0)
+                // The cache holds "titleId|legacyId,legacyId". Failures are never cached,
+                // because a stored failure would skip the lookup forever and no later fix
+                // to the matching logic could ever reach that game.
+                string cached;
+                LibraryProductIds ids = null;
+
+                // The delimiter doubles as a format version. Entries written before legacy
+                // ids were captured hold a bare title id, and accepting those would look
+                // like a cache hit while silently supplying no legacy ids at all, which is
+                // exactly what stopped this matching route from ever running.
+                if (cache.TryGetValue(pfn, out cached)
+                    && !string.IsNullOrEmpty(cached)
+                    && cached.IndexOf('|') >= 0)
+                {
+                    ids = new LibraryProductIds();
+                    var parts = cached.Split('|');
+                    ids.TitleId = parts[0];
+                    if (parts.Length > 1 && parts[1].Length > 0)
                     {
-                        progress($"Checking editions, {i + 1} of {pending.Count}...");
-                    }
-
-                    // The cache holds "titleId|legacyId,legacyId". Failures are never cached,
-                    // because a stored failure would skip the lookup forever and no later fix
-                    // to the matching logic could ever reach that game.
-                    string cached;
-                    LibraryProductIds ids = null;
-
-                    // The delimiter doubles as a format version. Entries written before legacy
-                    // ids were captured hold a bare title id, and accepting those would look
-                    // like a cache hit while silently supplying no legacy ids at all, which is
-                    // exactly what stopped this matching route from ever running.
-                    if (cache.TryGetValue(pfn, out cached)
-                        && !string.IsNullOrEmpty(cached)
-                        && cached.IndexOf('|') >= 0)
-                    {
-                        ids = new LibraryProductIds();
-                        var parts = cached.Split('|');
-                        ids.TitleId = parts[0];
-                        if (parts.Length > 1 && parts[1].Length > 0)
-                        {
-                            ids.LegacyIds.AddRange(parts[1].Split(','));
-                        }
-                    }
-                    else
-                    {
-                        ids = await LookupProductIdsAsync(http, pfn).ConfigureAwait(false);
-
-                        if (ids != null && (!string.IsNullOrEmpty(ids.TitleId) || ids.LegacyIds.Count > 0))
-                        {
-                            cache[pfn] = (ids.TitleId ?? string.Empty) + "|" + string.Join(",", ids.LegacyIds);
-                        }
-                    }
-
-                    var titleId = ids != null ? ids.TitleId : null;
-                    detection.LibraryTitleIdByPfn[pfn] = titleId ?? string.Empty;
-
-                    if (ids != null && ids.LegacyIds.Count > 0)
-                    {
-                        detection.LibraryLegacyIdsByPfn[pfn] = string.Join(" ", ids.LegacyIds);
-                    }
-
-                    // Route one: another edition of the same title.
-                    if (!string.IsNullOrEmpty(titleId) && result.ConsoleTitleIds.Contains(titleId))
-                    {
-                        result.ExactGameIds.Add(pfn);
-                        detection.EditionMatches.Add(pfn);
-
-                        string inherited;
-                        detection.ReasonByKey[pfn] = detection.ReasonByKey.TryGetValue(titleId, out inherited)
-                            ? inherited
-                            : OwnershipReason.Purchased.ToString();
-                        continue;
-                    }
-
-                    // Route two: an add-on you own names this game as its parent. Entitlements
-                    // carry the parent's legacy product id as a tag.
-                    if (!options.CountAddOnOwnership || ids == null)
-                    {
-                        continue;
-                    }
-
-                    foreach (var legacyId in ids.LegacyIds)
-                    {
-                        if (!ownedTags.Contains(legacyId))
-                        {
-                            continue;
-                        }
-
-                        result.ExactGameIds.Add(pfn);
-                        detection.AddOnMatches.Add(pfn);
-                        detection.ReasonByKey[pfn] = OwnershipReason.AddOnOwner.ToString();
-                        detection.Tally(OwnershipReason.AddOnOwner);
-                        break;
+                        ids.LegacyIds.AddRange(parts[1].Split(','));
                     }
                 }
+                else
+                {
+                    ids = await LookupProductIdsAsync(pfn).ConfigureAwait(false);
+
+                    if (ids != null && (!string.IsNullOrEmpty(ids.TitleId) || ids.LegacyIds.Count > 0))
+                    {
+                        cache[pfn] = (ids.TitleId ?? string.Empty) + "|" + string.Join(",", ids.LegacyIds);
+                    }
+                }
+
+                var titleId = ids != null ? ids.TitleId : null;
+                detection.LibraryTitleIdByPfn[pfn] = titleId ?? string.Empty;
+
+                if (ids != null && ids.LegacyIds.Count > 0)
+                {
+                    detection.LibraryLegacyIdsByPfn[pfn] = string.Join(" ", ids.LegacyIds);
+                }
+
+                // Route one: another edition of the same title.
+                if (!string.IsNullOrEmpty(titleId) && result.ConsoleTitleIds.Contains(titleId))
+                {
+                    result.ExactGameIds.Add(pfn);
+                    detection.EditionMatches.Add(pfn);
+
+                    string inherited;
+                    detection.ReasonByKey[pfn] = detection.ReasonByKey.TryGetValue(titleId, out inherited)
+                        ? inherited
+                        : OwnershipReason.Purchased.ToString();
+                    continue;
+                }
+
+                // Route two: an add-on you own names this game as its parent. Entitlements
+                // carry the parent's legacy product id as a tag.
+                if (!options.CountAddOnOwnership || ids == null)
+                {
+                    continue;
+                }
+
+                foreach (var legacyId in ids.LegacyIds)
+                {
+                    if (!ownedTags.Contains(legacyId))
+                    {
+                        continue;
+                    }
+
+                    result.ExactGameIds.Add(pfn);
+                    detection.AddOnMatches.Add(pfn);
+                    detection.ReasonByKey[pfn] = OwnershipReason.AddOnOwner.ToString();
+                    detection.Tally(OwnershipReason.AddOnOwner);
+                    break;
+                }
             }
+        
+
 
             if (detection.EditionMatches.Count > 0)
             {
@@ -821,19 +1006,15 @@ namespace XboxOwnershipFilter.Services
             public List<string> LegacyIds { get; } = new List<string>();
         }
 
-        private async Task<LibraryProductIds> LookupProductIdsAsync(HttpClient http, string packageFamilyName)
+        private async Task<LibraryProductIds> LookupProductIdsAsync(string packageFamilyName)
         {
             try
             {
                 var url = "https://displaycatalog.mp.microsoft.com/v7.0/products/lookup"
                           + $"?market={Market}&languages=en-US&alternateId=PackageFamilyName"
                           + $"&value={Uri.EscapeDataString(packageFamilyName)}&fieldsTemplate=details";
-
-                var message = new HttpRequestMessage(HttpMethod.Get, url);
-                message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
-
-                var response = await http.SendAsync(message).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
+                var response = await SendWithRetryAsync(() => BuildCatalogRequest(url)).ConfigureAwait(false);
+                if (response == null || !response.IsSuccessStatusCode)
                 {
                     return null;
                 }
@@ -884,21 +1065,19 @@ namespace XboxOwnershipFilter.Services
             }
         }
 
-        private async Task ResolveOneAsync(HttpClient http, string productId,
+        private async Task ResolveOneAsync(string productId,
             OwnershipSet result, DetectionResult detection)
         {
             try
             {
                 var url = CatalogUrl + "?bigIds=" + productId
                           + $"&market={Market}&languages=en-US&fieldsTemplate=details";
-
-                var message = new HttpRequestMessage(HttpMethod.Get, url);
-                message.Headers.TryAddWithoutValidation("MS-CV", Guid.NewGuid().ToString("N").Substring(0, 16));
-
-                var response = await http.SendAsync(message).ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
+                var response = await SendWithRetryAsync(() => BuildCatalogRequest(url)).ConfigureAwait(false);
+                if (response == null || !response.IsSuccessStatusCode)
                 {
-                    logger.Warn($"Catalog lookup for {productId} returned HTTP {(int)response.StatusCode}.");
+                    detection.CatalogFailures++;
+                    logger.Warn($"Catalog lookup for {productId} failed"
+                                + (response != null ? $" (HTTP {(int)response.StatusCode})" : string.Empty) + ".");
                     return;
                 }
 
@@ -918,6 +1097,7 @@ namespace XboxOwnershipFilter.Services
             }
             catch (Exception e)
             {
+                detection.CatalogFailures++;
                 logger.Error(e, $"Catalog lookup for {productId} failed.");
             }
         }
@@ -1094,17 +1274,12 @@ namespace XboxOwnershipFilter.Services
         }
 
         /// <summary>
-        /// Whether two entitlements arrived in the same transaction. A bundle grants
-        /// everything at once, within a fraction of a second in practice; the window here is
-        /// generous enough to absorb slow fulfilment without spanning separate purchases.
-        /// </summary>
-        /// <summary>
         /// Xbox title ids are unsigned 32-bit, but the Store catalog serialises them as signed
         /// integers, so anything above 2^31 comes back negative. The Elder Scrolls Online is
         /// reported as -129071 where the real id is 4294838225. Playnite uses the unsigned
         /// form, so without this the two can never be compared.
         /// </summary>
-        private static string NormalizeTitleId(string value)
+        internal static string NormalizeTitleId(string value)
         {
             if (string.IsNullOrEmpty(value))
             {
@@ -1133,6 +1308,11 @@ namespace XboxOwnershipFilter.Services
                 | System.Globalization.DateTimeStyles.AssumeUniversal, out result);
         }
 
+        /// <summary>
+        /// Whether two entitlements arrived in the same transaction. A bundle grants
+        /// everything at once, within a fraction of a second in practice; the window here is
+        /// generous enough to absorb slow fulfilment without spanning separate purchases.
+        /// </summary>
         private static bool AcquiredTogether(string first, string second)
         {
             DateTime a, b;

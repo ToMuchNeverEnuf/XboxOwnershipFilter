@@ -19,6 +19,147 @@
         </Style>
         <!-- Single-click checkbox. DataGridCheckBoxColumn needs one click to focus the
              cell and a second to toggle; a template column responds to the first. -->
+        <!-- The stock TabItem chrome is a raised, bordered tab, which on a vertical strip
+             reads as a stack of buttons rather than navigation. Re-templated to flat rows:
+             transparent at rest, a faint wash on hover, the accent colour when selected. -->
+        <Style x:Key="SideTab" TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="MinWidth" Value="140" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Chrome" Background="Transparent" CornerRadius="4"
+                                Margin="0,0,6,3" Padding="14,10" SnapsToDevicePixels="True">
+                            <ContentPresenter x:Name="Label" ContentSource="Header"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center"
+                                              TextBlock.FontSize="14"
+                                              TextBlock.FontWeight="SemiBold"
+                                              TextBlock.Foreground="{TemplateBinding Foreground}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="#22FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Chrome" Property="Background"
+                                        Value="{DynamicResource HighlightGlyphBrush}" />
+                                <!-- Dark text, because the accent is a light fill on every
+                                     stock theme and white on it is unreadable. -->
+                                <Setter TargetName="Label" Property="TextBlock.Foreground" Value="#FF101010" />
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsSelected" Value="True" />
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Chrome" Property="Background"
+                                        Value="{DynamicResource HighlightGlyphBrush}" />
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Information glyph. Large enough to aim at, and shows immediately rather than
+             after the default half-second, because it carries text that used to be on screen. -->
+        <Style x:Key="InfoGlyph" TargetType="TextBlock">
+            <Setter Property="Text" Value="&#9432;" />
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource GlyphBrush}" />
+            <Setter Property="ToolTipService.InitialShowDelay" Value="80" />
+            <Setter Property="ToolTipService.ShowDuration" Value="60000" />
+            <Setter Property="ToolTipService.BetweenShowDelay" Value="0" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource HighlightGlyphBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Semantic colours. Owned is a literal green rather than the theme accent, because
+             the accent is also the row selection colour and the text vanished into it. -->
+        <SolidColorBrush x:Key="OwnedBrush" Color="#FF57C77E" />
+        <SolidColorBrush x:Key="OwnedSelectedBrush" Color="#FF0C3B1E" />
+        <SolidColorBrush x:Key="NotOwnedSelectedBrush" Color="#FF5C1414" />
+        <SolidColorBrush x:Key="ConsoleSelectedBrush" Color="#FF23272B" />
+
+        <!-- Category colouring: owned green, console-only recedes because it cannot be
+             launched here, Game Pass takes the theme's warning colour. Selected rows get
+             darker variants of the same hues, since selection paints a light accent behind
+             them and the normal colours become unreadable. -->
+        <Style x:Key="CategoryCell" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="4,0,0,0" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Category}" Value="OwnedPc">
+                    <Setter Property="Foreground" Value="{StaticResource OwnedBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Category}" Value="OwnedConsole">
+                    <Setter Property="Foreground" Value="{DynamicResource TextBrushDarker}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Category}" Value="NotOwned">
+                    <Setter Property="Foreground" Value="{DynamicResource WarningBrush}" />
+                </DataTrigger>
+
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Category}" Value="OwnedPc" />
+                        <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=DataGridRow}, Path=IsSelected}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="{StaticResource OwnedSelectedBrush}" />
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Category}" Value="NotOwned" />
+                        <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=DataGridRow}, Path=IsSelected}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="{StaticResource NotOwnedSelectedBrush}" />
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Category}" Value="OwnedConsole" />
+                        <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=DataGridRow}, Path=IsSelected}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="{StaticResource ConsoleSelectedBrush}" />
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- The stock TabControl template centres its content and ignores
+             VerticalContentAlignment, which left every short tab floating in the middle of the
+             panel. Re-templated so the content presenter fills the space. -->
+        <Style x:Key="SideTabs" TargetType="TabControl">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabControl">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0" IsItemsHost="True" Margin="0,0,10,0" />
+
+                            <Border Grid.Column="1" BorderThickness="1,0,0,0"
+                                    BorderBrush="{DynamicResource NormalBorderBrush}" Padding="10,0,0,0">
+                                <ContentPresenter ContentSource="SelectedContent"
+                                                  HorizontalAlignment="Stretch"
+                                                  VerticalAlignment="Stretch" />
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="CellCheck" TargetType="CheckBox">
             <Setter Property="HorizontalAlignment" Value="Center" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -36,97 +177,93 @@
         <TextBlock Grid.Row="0" Text="{Binding SummaryText}" Margin="0,0,0,10" />
 
         <!-- Action selector lives here as well as in Playnite's settings page, because
-             this window is where people actually are when they need it. -->
-        <Border Grid.Row="1" Margin="0,0,0,10" Padding="10"
+             this window is where people actually are when they need it.
+
+             Capped and scrollable: expanding Advanced adds enough content to push the game
+             list off the bottom of the window otherwise, and the game list is the thing
+             people came here to use. -->
+        <!-- Compact header. These controls are set once and then rarely touched, while the
+             game list below is the reason the window exists, so the header gets three tight
+             rows and everything explanatory moves into tooltips or the Advanced window. -->
+        <Border Grid.Row="1" Margin="0,0,0,8" Padding="10,8"
                 Background="{DynamicResource ControlBackgroundBrush}"
                 BorderBrush="{DynamicResource NormalBorderBrush}" BorderThickness="1">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,8"
-                           Style="{StaticResource DimText}" Text="{Binding CategoryHint}" />
+                    <TextBlock Grid.Row="0" Grid.Column="0" Margin="0,0,8,2" FontWeight="SemiBold"
+                               Foreground="{StaticResource OwnedBrush}" Text="Owned and active" />
+                    <ComboBox Grid.Row="1" Grid.Column="0" Margin="0,0,8,0"
+                              ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding OwnedPcChoice}" />
 
-                <TextBlock Grid.Row="1" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,4"
-                           Text="Owned, PC build exists:" />
-                <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,0,0,4"
-                          ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding OwnedPcChoice}" />
+                    <TextBlock Grid.Row="0" Grid.Column="1" Margin="0,0,8,2" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextBrushDarker}" Text="Console only" />
+                    <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,0,8,0"
+                              ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding OwnedConsoleChoice}" />
 
-                <TextBlock Grid.Row="2" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,4"
-                           Text="Owned, console only:" />
-                <ComboBox Grid.Row="2" Grid.Column="1" Margin="0,0,0,4"
-                          ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding OwnedConsoleChoice}" />
+                    <TextBlock Grid.Row="0" Grid.Column="2" Margin="0,0,0,2" FontWeight="SemiBold"
+                               Foreground="{DynamicResource WarningBrush}" Text="Not owned or Game Pass" />
+                    <ComboBox Grid.Row="1" Grid.Column="2"
+                              ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding NotOwnedChoice}" />
+                </Grid>
 
-                <TextBlock Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0"
-                           Text="Game Pass (not owned):" />
-                <ComboBox Grid.Row="3" Grid.Column="1"
-                          ItemsSource="{Binding AvailableActions}" SelectedItem="{Binding NotOwnedChoice}" />
+                <DockPanel Margin="0,8,0,0">
+                    <Button DockPanel.Dock="Right" Content="Advanced..." Padding="10,3"
+                            Command="{Binding OpenAdvancedCommand}"
+                            CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}" />
 
-                <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Margin="0,10,0,0">
-                    <CheckBox Content="Count detected Xbox entitlements as ownership"
+                    <CheckBox DockPanel.Dock="Left" VerticalAlignment="Center"
+                              Content="Count detected Xbox entitlements as ownership"
                               IsChecked="{Binding UseAutoDetection}" />
-                    <TextBlock Style="{StaticResource DimText}" Margin="0,4,0,0"
-                               Text="{Binding DetectionHint}" />
-                    <TextBlock Margin="0,4,0,0" TextWrapping="Wrap" FontWeight="SemiBold"
-                               Foreground="{DynamicResource WarningBrush}"
-                               Text="{Binding ContaminationWarning}" />
-                    <TextBlock Style="{StaticResource DimText}" Margin="0,6,0,0"
-                               Text="Console-only titles cannot be installed here but remain playable on a console. Cloud streaming eligibility is not exposed by any Xbox or Store API, so it is not a separate category." />
 
-                    <Expander Header="Advanced" Margin="0,10,0,0">
-                        <StackPanel Margin="14,8,0,0">
-                            <DockPanel Margin="0,0,0,8">
-                                <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,8,0"
-                                           Text="Store region:" />
-                                <TextBox Width="56" HorizontalAlignment="Left" MaxLength="2"
-                                         Text="{Binding MarketCode, UpdateSourceTrigger=LostFocus}" />
-                            </DockPanel>
-                            <TextBlock Style="{StaticResource DimText}" Margin="0,0,0,10"
-                                       Text="Two-letter country code used for Store lookups. Pricing and availability are regional, so the wrong region can misreport which games are free to play." />
+                    <!-- The explanations used to sit here as three paragraphs, which cost more
+                         vertical space than the game list they were pushing off screen. -->
+                    <TextBlock DockPanel.Dock="Left" Margin="8,0,0,0"
+                               Style="{StaticResource InfoGlyph}">
+                        <TextBlock.ToolTip>
+                            <ToolTip MaxWidth="420">
+                                <StackPanel>
+                                    <TextBlock TextWrapping="Wrap" Text="{Binding CategoryHint}" Margin="0,0,0,6" />
+                                    <TextBlock TextWrapping="Wrap" Text="{Binding DetectionHint}" Margin="0,0,0,6" />
+                                    <TextBlock TextWrapping="Wrap"
+                                               Text="Console-only titles cannot be installed here but remain playable on a console. Cloud streaming eligibility is not exposed by any Xbox or Store API, so it is not a separate category." />
+                                </StackPanel>
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
 
-                            <CheckBox IsChecked="{Binding AllowExclude}" Content="Allow the Exclude action" />
-                            <TextBlock Margin="0,2,0,10" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource WarningBrush}"
-                                       Text="Exclude deletes library entries and adds them to Playnite's import exclusion list. They can be restored from the Excluded games tab, playtime included, but only after an Xbox library refresh. Hide and tag gives the same visual result without deleting anything." />
+                    <TextBlock />
+                </DockPanel>
 
-                            <TextBlock Margin="0,4,0,4" Text="Start over:" />
-                            <WrapPanel>
-                                <Button Content="Clear vetoes" Padding="8,4" Margin="0,0,4,4"
-                                        ToolTip="Clear every game you marked as not owned"
-                                        Command="{Binding ResetVetoesCommand}" />
-                                <Button Content="Clear manual ticks" Padding="8,4" Margin="0,0,4,4"
-                                        ToolTip="Clear every game you manually ticked as owned"
-                                        Command="{Binding ResetManualCommand}" />
-                                <Button Content="Discard detection" Padding="8,4" Margin="0,0,0,4"
-                                        ToolTip="Discard the cached detection result"
-                                        Command="{Binding ResetDetectionCommand}" />
-                            </WrapPanel>
-                            <TextBlock Style="{StaticResource DimText}" Margin="0,2,0,0"
-                                       Text="None of these touch your library. They only clear this plugin's own records." />
-                        </StackPanel>
-                    </Expander>
-                </StackPanel>
-
-                <TextBlock Grid.Row="5" Grid.ColumnSpan="2" Margin="0,8,0,0" TextWrapping="Wrap"
-                           FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}"
+                <!-- Warnings still take space, but only when there is something wrong. -->
+                <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" FontWeight="SemiBold"
+                           Foreground="{DynamicResource WarningBrush}"
+                           Text="{Binding ContaminationWarning}" />
+                <TextBlock Margin="0,6,0,0" TextWrapping="Wrap"
+                           Style="{StaticResource DimText}"
+                           Text="{Binding ConsoleImportHint}" />
+                <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" FontWeight="SemiBold"
+                           Foreground="{DynamicResource WarningBrush}"
                            Text="{Binding ActionWarning}" />
-            </Grid>
+            </StackPanel>
         </Border>
 
-        <TabControl Grid.Row="2">
+        <!-- Tabs on the left. Four short names cost a whole horizontal strip at the top,
+             and vertical space is what the game list actually needs. -->
+        <TabControl Grid.Row="2" MinHeight="220" Style="{StaticResource SideTabs}"
+                    ItemContainerStyle="{StaticResource SideTab}">
 
             <TabItem Header="Xbox library">
-                <Grid Margin="8">
+                <Grid Margin="8" VerticalAlignment="Stretch">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -136,15 +273,33 @@
                     <TextBlock Grid.Row="0" Style="{StaticResource DimText}" Margin="0,0,0,8"
                                Text="Tick every game you actually own on Xbox or the Microsoft Store. Sorted by playtime descending. Clicking a row toggles its checkbox." />
 
-                    <DockPanel Grid.Row="1" Margin="0,0,0,8">
-                        <Button DockPanel.Dock="Right" Content="None" Padding="8,3" Margin="4,0,0,0"
-                                Command="{Binding SelectNoneVisibleCommand}" />
-                        <Button DockPanel.Dock="Right" Content="All shown" Padding="8,3" Margin="4,0,0,0"
-                                Command="{Binding SelectAllVisibleCommand}" />
-                        <Button DockPanel.Dock="Right" Content="Played 1h+" Padding="8,3" Margin="4,0,0,0"
-                                Command="{Binding SelectPlayedCommand}" />
-                        <TextBox Text="{Binding LibrarySearch, UpdateSourceTrigger=PropertyChanged, Delay=200}" />
-                    </DockPanel>
+                    <StackPanel Grid.Row="1" Margin="0,0,0,8">
+                        <DockPanel Margin="0,0,0,6">
+                            <Button DockPanel.Dock="Right" Content="None" Padding="8,3" Margin="4,0,0,0"
+                                    Command="{Binding SelectNoneVisibleCommand}" />
+                            <Button DockPanel.Dock="Right" Content="All shown" Padding="8,3" Margin="4,0,0,0"
+                                    Command="{Binding SelectAllVisibleCommand}" />
+                            <Button DockPanel.Dock="Right" Content="Played 1h+" Padding="8,3" Margin="4,0,0,0"
+                                    Command="{Binding SelectPlayedCommand}" />
+                            <TextBox Text="{Binding LibrarySearch, UpdateSourceTrigger=PropertyChanged, Delay=200}" />
+                        </DockPanel>
+
+                        <!-- Filters, because a nine hundred row list cannot be read, only
+                             queried. The buttons above act on whatever is left showing. -->
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0"
+                                       Style="{StaticResource DimText}" Text="{Binding FilterSummary}" />
+                            <Button DockPanel.Dock="Right" Content="Clear" Padding="8,3" Margin="6,0,0,0"
+                                    Command="{Binding ClearFiltersCommand}" />
+                            <ComboBox Width="170" Margin="0,0,6,0"
+                                      ItemsSource="{Binding CategoryFilters}" SelectedItem="{Binding CategoryFilter}" />
+                            <ComboBox Width="130" Margin="0,0,6,0"
+                                      ItemsSource="{Binding SourceFilters}" SelectedItem="{Binding SourceFilter}" />
+                            <ComboBox Width="150"
+                                      ItemsSource="{Binding ReasonFilters}" SelectedItem="{Binding ReasonFilter}" />
+                            <TextBlock />
+                        </DockPanel>
+                    </StackPanel>
 
                     <DataGrid Grid.Row="2" ItemsSource="{Binding VisibleGames}"
                               AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True"
@@ -163,7 +318,14 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
-                            <DataGridTextColumn Header="Category" Width="105" Binding="{Binding CategoryLabel}" />
+                            <DataGridTemplateColumn Header="Category" Width="140" SortMemberPath="CategoryLabel">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Style="{StaticResource CategoryCell}"
+                                                   Text="{Binding CategoryLabel}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Source" Width="95" Binding="{Binding SourceLabel}" />
                             <DataGridTextColumn Header="Why" Width="105" Binding="{Binding ReasonLabel}" />
                             <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
@@ -173,7 +335,7 @@
             </TabItem>
 
             <TabItem Header="Owned">
-                <Grid Margin="8">
+                <Grid Margin="8" VerticalAlignment="Stretch">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -185,9 +347,9 @@
                                Text="Everything currently marked as owned. Untick anything you only had through Game Pass and it goes back to being filtered on save." />
 
                     <DockPanel Grid.Row="1" Margin="0,0,0,8">
-                        <Button DockPanel.Dock="Right" Content="Re-tick shown" Padding="8,3" Margin="4,0,0,0"
+                        <Button DockPanel.Dock="Right" Content="Check all shown" Padding="8,3" Margin="4,0,0,0"
                                 Command="{Binding RemarkAllShownOwnedCommand}" />
-                        <Button DockPanel.Dock="Right" Content="Untick shown" Padding="8,3" Margin="4,0,0,0"
+                        <Button DockPanel.Dock="Right" Content="Uncheck all shown" Padding="8,3" Margin="4,0,0,0"
                                 Command="{Binding UnmarkAllShownOwnedCommand}" />
                         <TextBox Text="{Binding OwnedSearch, UpdateSourceTrigger=PropertyChanged, Delay=200}" />
                     </DockPanel>
@@ -209,7 +371,14 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Game" Width="*" Binding="{Binding Name}" />
-                            <DataGridTextColumn Header="Category" Width="105" Binding="{Binding CategoryLabel}" />
+                            <DataGridTemplateColumn Header="Category" Width="140" SortMemberPath="CategoryLabel">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Style="{StaticResource CategoryCell}"
+                                                   Text="{Binding CategoryLabel}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Source" Width="95" Binding="{Binding SourceLabel}" />
                             <DataGridTextColumn Header="Why" Width="105" Binding="{Binding ReasonLabel}" />
                             <DataGridTextColumn Header="Playtime" Width="90" Binding="{Binding PlaytimeDisplay}" />
@@ -222,7 +391,7 @@
             </TabItem>
 
             <TabItem Header="Hidden games">
-                <Grid Margin="8">
+                <Grid Margin="8" VerticalAlignment="Stretch">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -259,7 +428,7 @@
             </TabItem>
 
             <TabItem Header="Excluded games">
-                <Grid Margin="8">
+                <Grid Margin="8" VerticalAlignment="Stretch">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />

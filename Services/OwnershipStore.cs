@@ -76,11 +76,22 @@ namespace XboxOwnershipFilter.Services
             State.NeverExclude = new HashSet<string>(
                 State.NeverExclude ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
 
+            // Loading older state is currently additive-only, so stamping the version is the
+            // whole migration. The switch gets real cases the first time a field changes
+            // meaning rather than merely appearing.
+            if (State.SchemaVersion < 2)
+            {
+                State.SchemaVersion = 2;
+            }
+
             State.NotOwnedOverride = new HashSet<string>(
                 State.NotOwnedOverride ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
 
             State.DetectedReasons = new Dictionary<string, string>(
                 State.DetectedReasons ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+
+            State.EvaluatedGameIds = new HashSet<string>(
+                State.EvaluatedGameIds ?? new HashSet<string>(), StringComparer.OrdinalIgnoreCase);
 
             State.TitleIdByPfn = new Dictionary<string, string>(
                 State.TitleIdByPfn ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
@@ -145,12 +156,18 @@ namespace XboxOwnershipFilter.Services
                     var temp = statePath + ".tmp";
                     File.WriteAllText(temp, json);
 
+                    // File.Replace swaps atomically at the filesystem level. The old
+                    // delete-then-move left a window where a crash meant no state file at
+                    // all, which for this plugin is the difference between "restore from
+                    // backup" and "which games did I have hidden again?"
                     if (File.Exists(statePath))
                     {
-                        File.Delete(statePath);
+                        File.Replace(temp, statePath, null);
                     }
-
-                    File.Move(temp, statePath);
+                    else
+                    {
+                        File.Move(temp, statePath);
+                    }
                 }
                 catch (Exception e)
                 {

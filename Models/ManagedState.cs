@@ -10,6 +10,13 @@ namespace XboxOwnershipFilter.Models
     public class ManagedState
     {
         /// <summary>
+        /// Bumped whenever the shape of this state changes, so a future version can migrate
+        /// deliberately instead of guessing from which fields happen to be null. History:
+        /// 1 = manual list only; 2 = detection, vetoes, reasons, and the PFN cache.
+        /// </summary>
+        public int SchemaVersion { get; set; } = 2;
+
+        /// <summary>
         /// Package family names (Playnite GameId for the Xbox library) the user has
         /// confirmed they actually own. Anything here is never touched.
         /// </summary>
@@ -61,6 +68,16 @@ namespace XboxOwnershipFilter.Models
         /// </summary>
         public Dictionary<string, string> DetectedReasons { get; set; }
             = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Library entries the last detection run actually examined.
+        ///
+        /// Without this, a game with no entitlement is indistinguishable from a game that
+        /// arrived after the last run: both simply fail to match. Recording what was looked at
+        /// makes "checked, and you do not own it" a different answer from "never checked".
+        /// </summary>
+        public HashSet<string> EvaluatedGameIds { get; set; }
+            = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// PackageFamilyName to XboxTitleId, learned from the catalog and kept so repeat runs

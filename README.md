@@ -22,7 +22,8 @@ Entitlements are broader than purchases, so each one is classified:
 | Bought | The SKU you hold can be purchased | Yes |
 | In a bundle | Granted by something you bought, in the same transaction | Yes |
 | Free to play | Every purchasable SKU lists at zero | Yes |
-| You own add-ons | You hold DLC or another edition of the title | Yes |
+| No longer sold | No SKU can be bought any more, so ownership is assumed | Yes |
+| You own add-ons | You hold DLC or another edition of the title | No |
 | Gold or promo | A SKU that cannot be bought, with no matching purchase | No |
 | Demo or trial | Flagged as a demo, or a Trial SKU | No |
 
@@ -73,8 +74,9 @@ withdrawn purchase and an old giveaway look identical. Old purchases are far mor
 those count as owned. A Games with Gold title that has since been pulled from the Store will be
 counted incorrectly.
 
-**Add-on ownership implies base game ownership.** Buying DLC for a game you only played on Game
-Pass will mark the base game owned. Turn the option off if you would rather it did not.
+**Add-on ownership is suggestive, not conclusive.** People buy DLC for games they access
+through Game Pass, so the "owned add-ons" rule is off by default. Turning it on catches
+fragmented editions at the cost of marking those Game Pass titles owned.
 
 **Editions fragment.** A game's PC and console builds can be separate products with separate
 ids. Most are reconciled by matching on title id or add-on parentage, but some will need a
@@ -119,3 +121,14 @@ Please include:
 
 A single misclassified game with its report rows is far more useful than a description of the
 overall result.
+
+These reports describe your account's game entitlements and play history. They contain no
+credentials, but they are personal data: skim them before attaching and redact anything you
+would rather not share.
+
+## Testing without an account
+
+The manager's Advanced section can run the classification engine against a CSV of
+manufactured entitlements: no sign-in, no network, nothing changes. See `docs/SIMULATION.md`.
+This is also the fastest way to help diagnose a bug: rows that reproduce a wrong verdict are
+a complete, shareable test case.

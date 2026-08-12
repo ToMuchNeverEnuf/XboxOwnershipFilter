@@ -50,7 +50,7 @@
 
   <ItemGroup>
     <PackageReference Include="PlayniteSDK">
-      <Version>6.15.0</Version>
+      <Version>6.16.0</Version>
     </PackageReference>
   </ItemGroup>
 
@@ -67,6 +67,7 @@
     <Compile Include="Services\EntitlementOwnershipSource.cs" />
     <Compile Include="Services\XboxStoreClient.cs" />
     <Compile Include="Services\AuditLog.cs" />
+    <Compile Include="Services\DetectionSimulator.cs" />
     <Compile Include="Services\OwnershipStore.cs" />
     <Compile Include="Services\LibraryFilterService.cs" />
     <Compile Include="Settings\FilterSettings.cs" />
@@ -85,6 +86,9 @@
     </Compile>
     <Compile Include="Views\DetectionOptionsView.xaml.cs">
       <DependentUpon>DetectionOptionsView.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Views\AdvancedView.xaml.cs">
+      <DependentUpon>AdvancedView.xaml</DependentUpon>
     </Compile>
   </ItemGroup>
 
@@ -106,6 +110,10 @@
       <SubType>Designer</SubType>
     </Page>
     <Page Include="Views\DetectionOptionsView.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="Views\AdvancedView.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>

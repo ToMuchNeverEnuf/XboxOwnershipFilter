@@ -68,6 +68,13 @@ namespace XboxOwnershipFilter.Settings
         /// <summary>Last-used detection choices, so the prompt remembers them.</summary>
         public DetectionOptions DetectionOptions { get; set; } = new DetectionOptions();
 
+        /// <summary>
+        /// Whether the one-time note about Playnite's Xbox import options has been dismissed.
+        /// It matters because the plugin looks broken without it: console and uninstalled
+        /// games are simply absent, which reads as detection missing them.
+        /// </summary>
+        public bool LibraryTipDismissed { get; set; } = false;
+
         private bool allowExclude = false;
         private string market = "US";
 

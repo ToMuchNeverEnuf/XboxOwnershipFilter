@@ -417,7 +417,13 @@ namespace XboxOwnershipFilter.Services
             store.Save();
             logger.Info($"Exclusion ledger written with {store.State.ExcludedByPlugin.Count} total record(s).");
 
-            var added = 0;
+            // The invariant: never delete a library entry whose protection against reimport
+            // was not successfully established and verified. Removing an unprotected entry
+            // means the next Xbox library refresh brings it back, and a later pass deletes it
+            // again, silently, forever. Only games whose exclusion is confirmed get removed;
+            // the rest are left alone and reported.
+            var protectedGames = new List<Game>();
+
             using (api.Database.ImportExclusions.BufferedUpdate())
             {
                 foreach (var game in unique)
@@ -426,27 +432,47 @@ namespace XboxOwnershipFilter.Services
 
                     if (api.Database.ImportExclusions.ContainsItem(item.Id))
                     {
+                        protectedGames.Add(game);
                         continue;
                     }
 
                     try
                     {
                         api.Database.ImportExclusions.Add(item);
-                        added++;
+
+                        if (api.Database.ImportExclusions.ContainsItem(item.Id))
+                        {
+                            protectedGames.Add(game);
+                        }
+                        else
+                        {
+                            logger.Error($"Exclusion for '{game.Name}' ({game.GameId}) did not "
+                                         + "persist; leaving the game in the library.");
+                        }
                     }
                     catch (Exception e)
                     {
-                        // Log and continue. One bad entry should not strand the rest, and the
-                        // ledger already has the record so it stays restorable either way.
-                        logger.Error(e, $"Could not add import exclusion for '{game.Name}' ({game.GameId}).");
+                        logger.Error(e, $"Could not add import exclusion for '{game.Name}' "
+                                        + $"({game.GameId}); leaving the game in the library.");
                     }
                 }
             }
 
-            logger.Info($"Added {added} import exclusion(s) of {unique.Count} candidate(s).");
+            logger.Info($"Established {protectedGames.Count} import exclusion(s) of {unique.Count} candidate(s).");
 
-            api.Database.Games.Remove(unique);
-            logger.Info($"Removed {unique.Count} Xbox entries from the library.");
+            if (protectedGames.Count < unique.Count)
+            {
+                api.Dialogs.ShowErrorMessage(
+                    $"{unique.Count - protectedGames.Count} game(s) could not be protected against "
+                    + "reimport and were NOT removed. See the log for details.",
+                    "Xbox Ownership Filter");
+            }
+
+            if (protectedGames.Count > 0)
+            {
+                api.Database.Games.Remove(protectedGames);
+                logger.Info($"Removed {protectedGames.Count} Xbox entries from the library.");
+            }
         }
 
         /// <summary>
@@ -579,10 +605,28 @@ namespace XboxOwnershipFilter.Services
                 return;
             }
 
+            // A run that lost data must not replace a good snapshot. The bias everywhere else
+            // is that unknown means owned, but a missing catalog record is not unknown at
+            // classification time, it is absent, and absence reads as "not owned" to every
+            // later filtering pass.
+            if (!result.IsComplete && store.State.Detected != null && store.State.Detected.Count > 0)
+            {
+                logger.Warn($"Detection incomplete ({result.CatalogFailures} catalog failure(s)"
+                            + (result.HitPageLimit ? ", page limit hit" : string.Empty)
+                            + "); keeping the previous snapshot.");
+                return;
+            }
+
             var detected = result.Set;
 
             store.State.DetectedReasons = new Dictionary<string, string>(
                 result.ReasonByKey, StringComparer.OrdinalIgnoreCase);
+
+            // Everything in the library at the moment of the run was examined, whether or not
+            // it matched. That is what makes a later "no entitlement" answer trustworthy.
+            store.State.EvaluatedGameIds = new HashSet<string>(
+                GetXboxGames().Select(g => g.GameId).Where(id => !string.IsNullOrEmpty(id)),
+                StringComparer.OrdinalIgnoreCase);
 
             store.State.Detected = detected;
             store.State.LastDetectionUtc = DateTime.UtcNow;

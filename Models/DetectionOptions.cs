@@ -36,7 +36,14 @@ namespace XboxOwnershipFilter.Models
         AddOnOwner = 7,
 
         /// <summary>Entitlement exists but has lapsed or been withdrawn.</summary>
-        Inactive = 6
+        Inactive = 6,
+
+        /// <summary>
+        /// No SKU of this product can be bought any more, so a withdrawn purchase and an old
+        /// giveaway are indistinguishable. Counted as owned because old purchases vastly
+        /// outnumber old giveaways, but labelled honestly so the ambiguity is visible.
+        /// </summary>
+        Delisted = 8
     }
 
     /// <summary>
@@ -71,15 +78,15 @@ namespace XboxOwnershipFilter.Models
         public bool CountDemos { get; set; } = false;
 
         /// <summary>
-        /// Games you hold add-ons or an alternate edition for. On by default.
+        /// Treat owning add-ons or another edition as owning the game itself. Off by default.
         ///
-        /// This exists because editions fragment badly: The Elder Scrolls Online ships a PC
-        /// build and a console build with different title ids and different package family
-        /// names, so owning the Imperial Edition and five DLC packs produces no entitlement
-        /// that matches the library entry. The add-ons still name their parent game, which is
-        /// the link this follows.
+        /// The link is real: editions fragment badly, and owning the Imperial Edition plus
+        /// five DLC packs of The Elder Scrolls Online produces no entitlement matching the
+        /// library entry, while the add-ons still name their parent game. But the inference
+        /// is not conclusive, because people also buy add-ons for games they only access
+        /// through Game Pass, and defaulting this on would mark exactly those games owned.
         /// </summary>
-        public bool CountAddOnOwnership { get; set; } = true;
+        public bool CountAddOnOwnership { get; set; } = false;
 
         public DetectionOptions Clone()
         {

@@ -1,0 +1,13 @@
+ProductId,Title,SkuId,SkuType,Status,AcquiredDate,Tags,PackageFamilyName,XboxTitleId,ThisSkuPurchasable,AnotherSkuPurchasable,HighestMsrp,IsDemo
+SIM001,Plain Purchase,0010,Full,Active,2024-01-10T10:00:00Z,,Pub.PlainPurchase_abc,111111,true,true,19.99,false
+SIM002,Gold Giveaway,0002,Full,Active,2019-01-06T20:19:55Z,tag-gold,Pub.GoldGame_abc,222222,false,true,19.99,false
+SIM003,Delisted Old Purchase,0001,Full,Active,2015-12-14T17:52:03Z,,,333333,false,false,,false
+SIM004,Deluxe Bundle Parent,0017,Full,Active,2025-05-31T19:01:56Z,,,444444,true,true,31.49,false
+SIM005,Bundle Component,0017,Full,Active,2025-05-31T19:01:57Z,tag-bundle,Pub.Component_abc,555555,false,true,9.99,false
+SIM006,Gold Base With Late DLC,0002,Full,Active,2017-08-05T16:32:08Z,tag-late,Pub.LateBase_abc,666666,false,true,19.99,false
+SIM007,Trial Entitlement,0011,Trial,Active,2020-01-01T00:00:00Z,,,777777,false,true,29.99,false
+SIM008,Flagged Demo,0001,Full,Active,2021-05-05T00:00:00Z,,,888888,true,true,0,true
+SIM009,Free To Play,0010,Full,Active,2022-02-02T00:00:00Z,,,999999,true,true,0,false
+SIM010,Expired Grant,0002,Full,Expired,2018-03-03T00:00:00Z,,,101010,false,true,9.99,false
+SIM011,Catalog Lookup Failed,0010,Full,Active,2023-07-07T00:00:00Z,,,121212,,,,
+SIM012,Signed Title Id,0010,Full,Active,2023-08-08T00:00:00Z,,Pub.SignedId_abc,-129071,true,true,59.99,false

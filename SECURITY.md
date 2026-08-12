@@ -1,100 +1,88 @@
-# Security notes
+# Security
 
-## Version 1.0
+This document describes what the shipped plugin actually does. If the code and this document
+ever disagree, that is a bug; please report it.
 
-**This version stores no credentials and makes no network requests.**
+## Sign-in
 
-Everything it persists lives in one file:
+Sign-in happens in Playnite's embedded browser (CEF), pointed at Microsoft's real sign-in
+page at `login.live.com`. The plugin never renders a credential form of its own and never
+sees your password. The sign-in completion is recognised only on Microsoft's documented
+completion URL (`https://login.live.com/oauth20_desktop.srf`), not by scanning page content.
 
-```
-%AppData%\Playnite\ExtensionsData\9f2c1a44-6b3d-4c8e-a1f7-2d5e8b0c3a91\ownership.json
-```
+## Tokens
 
-That file contains package family names, game titles, playtime figures, and timestamps.
-Nothing in it is sensitive, so it is stored as plain readable JSON on purpose. Users
-should be able to inspect, back up, hand-edit, and version-control it.
+- One Microsoft access token is obtained per session.
+- It is held in memory only. It is never written to disk, logged, or exported.
+- There is no refresh token. When the token expires, the next detection run repeats the
+  browser redirect, which is usually silent because the webview keeps its own cookies.
+- The token is sent to exactly one host: `collections.mp.microsoft.com`, in the request body
+  of the collections query, which is where that service expects it.
 
-The plugin does not read the Xbox library plugin's token files.
+## Network endpoints
 
-## Version 1.1 and later (planned authentication)
+The plugin talks to two Microsoft hosts and nothing else:
 
-Automatic ownership detection requires a Microsoft account sign-in. The following are
-requirements, not suggestions.
+- `collections.mp.microsoft.com` — your entitlements (requires the token)
+- `displaycatalog.mp.microsoft.com` — public product catalog (no authentication)
 
-### What gets stored
+There is no telemetry, no analytics, no update check, and no third-party service.
 
-Only the OAuth **refresh token**. Access tokens and XSTS tokens are derived at runtime,
-held in memory, and never written to disk. This keeps the persisted blast radius to a
-single credential that can be revoked from the user's Microsoft account page.
+## Authentication summary
 
-### How it gets stored
+- Microsoft sign-in occurs in Playnite's embedded browser.
+- The plugin does not collect, see, or handle the user's password.
+- A Microsoft access token is held only in memory.
+- No OAuth token is persisted to disk, in any form.
+- The token is sent only to the Microsoft Store collections service.
+- No telemetry is sent by this plugin.
 
-Use Windows DPAPI:
+## Signing out
 
-```csharp
-ProtectedData.Protect(bytes, entropy, DataProtectionScope.CurrentUser);
-```
+Two options under Advanced in the manager window:
 
-**Do not** copy the approach used by Playnite's built-in library plugins. Theirs is
-AES-256-CFB with PBKDF2-SHA1 at 1000 iterations, keyed on the user's Windows SID. That
-has three problems:
+- **Sign out** discards the access token held in memory. Microsoft still has a session and the
+  embedded browser still has its cookies, so the next detection run reconnects without asking.
+- **Sign out and forget account** additionally visits Microsoft's sign-out endpoint and clears
+  the sign-in cookies across every domain the flow touches. The next run asks which account to
+  use. This is the one to use on a shared machine.
 
-1. The SID is not a secret. It is readable from the registry and from file ACLs by
-   anything running on the machine.
-2. 1000 PBKDF2 iterations is far below current guidance.
-3. CFB with no MAC provides no integrity checking, so the ciphertext is malleable and
-   tampering is undetectable.
+Neither affects your ownership data, and neither affects Playnite's own Xbox library plugin,
+which maintains its own separate sign-in.
 
-It is obfuscation, not protection. DPAPI ties key material to the OS account credential
-and keeps it in LSA, so a copied token file is worthless on another machine or under
-another account.
+## Known limitation: legacy authentication flow
 
-Add per-installation random entropy stored in the settings file. An attacker then needs
-both files rather than one. Cheap, and it defeats naive single-file scrapers.
+Sign-in uses Microsoft's legacy implicit flow (`response_type=token`) against the
+`login.live.com` endpoints, with a legacy client id and the Store collections scope. This is
+the flow those Store services accept; the documented modern alternative, authorization code
+with PKCE, is not known to work against this particular client id and scope combination.
 
-### Scope
+Microsoft generally recommends against implicit grant. The reasons it is discouraged mostly
+concern web applications, where a token in a URL fragment can leak through browser history,
+referrer headers, or shared address bars. This plugin runs the flow inside a private embedded
+browser on the user's own machine, reads the token from the fragment, and never writes it
+anywhere, which removes most of that exposure but not the underlying fragility.
 
-Request the minimum:
+Treat this as a dependency on a private Microsoft service contract rather than a stable public
+API. Migrating to authorization code with PKCE is desirable and is tracked as future work; it
+requires live testing against Microsoft's endpoints, since the behaviour of these legacy
+client ids is not publicly documented.
 
-```
-XboxLive.signin XboxLive.offline_access
-```
+## Known architectural risk
 
-No profile write scopes. No purchase scopes. No mail. The worst case for a stolen token
-should be that somebody learns which games the user owns.
+These are legacy Microsoft Store service endpoints, not a stable public API contract.
+Microsoft can change response fields or authentication behaviour at any time. The plugin is
+built so that the failure mode is inert: if detection cannot complete, the previous known
+good snapshot is kept and nothing in your library changes.
 
-### Public client
+## Local files
 
-This is a public OAuth client. Never embed a client secret. There is nowhere to put one
-in a distributed desktop plugin that is not trivially extractable, and shipping one
-creates a false impression of security.
+The plugin's data folder contains its ownership ledger, rolling backups, and three CSV
+reports. The reports describe your account's entitlements and play history. That is not
+credential material, but it is personal data: treat `detection.csv` and `unmatched.csv` as
+private when attaching them to bug reports, and redact anything you would rather not share.
 
-### Sign-in flow
+## Reporting
 
-Authentication happens in Playnite's CEF web view, navigated to the genuine
-`login.live.com` authorize URL. The plugin reads only the `code=` parameter off the
-redirect. It must never render a custom credential form, intercept keystrokes, or
-otherwise touch the user's password. Users are right to be suspicious of in-app login
-windows, and the readme should say plainly what this one does.
-
-### Operational rules
-
-- Never log token values. Scrub before any call to the logger, including exception paths.
-- Restrict the token file ACL to the current user.
-- Provide a "Sign out" action that deletes the token file and revokes server side.
-- Document exactly what is stored and where, in the readme, in plain language.
-
-### What this does not protect against
-
-An infostealer or any other malware already running under the user's Windows account can
-decrypt DPAPI CurrentUser data, because by definition it is that user. No user-mode
-storage scheme on Windows changes this. The honest mitigation is scope minimisation:
-keep the credential read-only and narrow, so a compromise leaks a game list rather than
-purchasing power.
-
-## Distribution
-
-- Publish full source.
-- Tag releases and attach the `.pext` to the tagged release, so the shipped binary maps
-  to a specific commit.
-- Note the SHA-256 of each release artifact in the release notes.
+Open an issue at https://github.com/ToMuchNeverEnuf/XboxOwnershipFilter/issues. For anything
+sensitive, say so in the issue and details can be handled privately.

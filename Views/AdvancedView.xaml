@@ -1,0 +1,164 @@
+<UserControl x:Class="XboxOwnershipFilter.Views.AdvancedView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             mc:Ignorable="d" d:DesignWidth="500" d:DesignHeight="420">
+
+    <UserControl.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+
+        <Style x:Key="Heading" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- Heading row: title then its icon, so the icons line up in a column down the
+             window instead of landing wherever the controls happen to end. -->
+        <Style x:Key="HeadingRow" TargetType="StackPanel">
+            <Setter Property="Orientation" Value="Horizontal" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+        </Style>
+
+        <!-- Same glyph as the main window: the explanation is one hover away rather than
+             three lines of text that everyone reads once and then scrolls past forever. -->
+        <Style x:Key="InfoGlyph" TargetType="TextBlock">
+            <Setter Property="Text" Value="&#9432;" />
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+            <Setter Property="Foreground" Value="{DynamicResource GlyphBrush}" />
+            <Setter Property="ToolTipService.InitialShowDelay" Value="80" />
+            <Setter Property="ToolTipService.ShowDuration" Value="60000" />
+            <Setter Property="ToolTipService.BetweenShowDelay" Value="0" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource HighlightGlyphBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="Tip" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="MaxWidth" Value="400" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="16,14,16,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+
+                <StackPanel Style="{StaticResource HeadingRow}">
+                    <TextBlock Style="{StaticResource Heading}" Text="STORE REGION" />
+                    <TextBlock Style="{StaticResource InfoGlyph}">
+                        <TextBlock.ToolTip>
+                            <ToolTip>
+                                <TextBlock Style="{StaticResource Tip}"
+                                           Text="Two-letter country code used for Store lookups. Pricing and availability are regional, so the wrong region can misreport which games are free to play." />
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
+                </StackPanel>
+                <TextBox Width="56" MaxLength="2" HorizontalAlignment="Left" Margin="0,0,0,18"
+                         Text="{Binding MarketCode, UpdateSourceTrigger=LostFocus}" />
+
+                <StackPanel Style="{StaticResource HeadingRow}">
+                    <TextBlock Style="{StaticResource Heading}" Text="EXCLUDE ACTION" />
+                    <TextBlock Style="{StaticResource InfoGlyph}"
+                               Foreground="{DynamicResource WarningBrush}">
+                        <TextBlock.ToolTip>
+                            <ToolTip>
+                                <TextBlock Style="{StaticResource Tip}"
+                                           Text="Exclude deletes library entries and adds them to Playnite's import exclusion list. They can be restored from the Excluded games tab, playtime included, but only after an Xbox library refresh. Hide and tag gives the same visual result without deleting anything." />
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
+                </StackPanel>
+                <CheckBox Margin="0,0,0,18" Content="Allow the Exclude action"
+                          IsChecked="{Binding AllowExclude}" />
+
+                <StackPanel Style="{StaticResource HeadingRow}">
+                    <TextBlock Style="{StaticResource Heading}" Text="MICROSOFT ACCOUNT" />
+                    <TextBlock Style="{StaticResource InfoGlyph}">
+                        <TextBlock.ToolTip>
+                            <ToolTip>
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource Tip}" FontWeight="SemiBold" Text="Sign out" />
+                                    <TextBlock Style="{StaticResource Tip}" Margin="0,0,0,8"
+                                               Text="Discards the access token held in memory. Microsoft still has the session, so the next run reconnects silently." />
+                                    <TextBlock Style="{StaticResource Tip}" FontWeight="SemiBold" Text="Sign out and forget" />
+                                    <TextBlock Style="{StaticResource Tip}"
+                                               Text="Also ends the session at Microsoft and clears the sign-in cookies, so the next run asks which account to use. Use this on a shared machine." />
+                                </StackPanel>
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
+                    <Button Content="Sign out" Padding="10,4" Margin="0,0,6,0"
+                            Command="{Binding SignOutCommand}" />
+                    <Button Content="Sign out and forget" Padding="10,4"
+                            Command="{Binding SignOutAndForgetCommand}" />
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource HeadingRow}">
+                    <TextBlock Style="{StaticResource Heading}" Text="START OVER" />
+                    <TextBlock Style="{StaticResource InfoGlyph}">
+                        <TextBlock.ToolTip>
+                            <ToolTip>
+                                <TextBlock Style="{StaticResource Tip}"
+                                           Text="None of these touch your library. They only clear what this plugin remembers, and nothing is hidden, unhidden, or deleted until you press Save and apply in the main window." />
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
+                </StackPanel>
+                <WrapPanel Margin="0,0,0,18">
+                    <Button Content="Vetoes" Padding="10,4" Margin="0,0,6,4"
+                            ToolTip="Clear every game you marked as not owned"
+                            Command="{Binding ResetVetoesCommand}" />
+                    <Button Content="Manual ticks" Padding="10,4" Margin="0,0,6,4"
+                            ToolTip="Clear every game you manually ticked as owned"
+                            Command="{Binding ResetManualCommand}" />
+                    <Button Content="Detection" Padding="10,4" Margin="0,0,6,4"
+                            ToolTip="Discard the cached detection result"
+                            Command="{Binding ResetDetectionCommand}" />
+                    <Button Content="Everything" Padding="10,4" Margin="0,0,0,4"
+                            ToolTip="Clear vetoes, manual ticks, and detection in one go"
+                            Command="{Binding ResetAllCommand}" />
+                </WrapPanel>
+
+                <StackPanel Style="{StaticResource HeadingRow}">
+                    <TextBlock Style="{StaticResource Heading}" Text="TESTING" />
+                    <TextBlock Style="{StaticResource InfoGlyph}">
+                        <TextBlock.ToolTip>
+                            <ToolTip>
+                                <TextBlock Style="{StaticResource Tip}"
+                                           Text="Runs the real classification engine against rows from a file, using the last-used detection options. No sign-in, no network, nothing changes. See docs/SIMULATION.md for the format and a sample file." />
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
+                </StackPanel>
+                <Button Content="Simulate from CSV" Padding="10,4" HorizontalAlignment="Left"
+                        Command="{Binding SimulateCommand}" />
+
+            </StackPanel>
+        </ScrollViewer>
+
+        <Button Grid.Row="1" HorizontalAlignment="Right" Margin="0,14,0,0"
+                Content="Close" Padding="18,5" IsCancel="True"
+                Command="{Binding CloseAdvancedCommand}"
+                CommandParameter="{Binding RelativeSource={RelativeSource AncestorType=Window}}" />
+    </Grid>
+</UserControl>

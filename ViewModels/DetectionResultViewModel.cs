@@ -22,6 +22,7 @@ namespace XboxOwnershipFilter.ViewModels
         public string Headline { get; set; }
         public string Detail { get; set; }
         public string Breakdown { get; set; }
+        public string Incomplete { get; set; }
         public string Caveat { get; set; }
 
         public DetectionChoice Choice { get; private set; } = DetectionChoice.Later;

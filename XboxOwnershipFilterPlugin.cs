@@ -140,6 +140,35 @@ namespace XboxOwnershipFilter
             };
         }
 
+        /// <summary>
+        /// Shown once, because a library missing its console and uninstalled titles looks like
+        /// a detection failure rather than an import setting. Dismissible permanently.
+        /// </summary>
+        private void ShowLibraryTipIfNeeded()
+        {
+            if (settingsViewModel.Settings.LibraryTipDismissed)
+            {
+                return;
+            }
+
+            var answer = PlayniteApi.Dialogs.ShowMessage(
+                "Playnite imports only your installed PC games from Xbox unless you tell it "
+                + "otherwise, so console titles and anything not currently installed will be "
+                + "missing from this list.\n\n"
+                + "To include them:\n"
+                + "Settings  ->  Library  ->  Configure integrations  ->  Xbox\n"
+                + "then enable importing uninstalled games and console games.\n\n"
+                + "Show this again next time?",
+                "Xbox Ownership Filter",
+                System.Windows.MessageBoxButton.YesNo);
+
+            if (answer == System.Windows.MessageBoxResult.No)
+            {
+                settingsViewModel.Settings.LibraryTipDismissed = true;
+                SavePluginSettings(settingsViewModel.Settings);
+            }
+        }
+
         public void OpenManager()
         {
             var window = PlayniteApi.Dialogs.CreateWindow(new WindowCreationOptions
@@ -148,6 +177,8 @@ namespace XboxOwnershipFilter
                 ShowMaximizeButton = true,
                 ShowCloseButton = true
             });
+
+            ShowLibraryTipIfNeeded();
 
             window.Title = "Xbox Ownership Filter";
             window.Content = new ManagerView
@@ -160,7 +191,7 @@ namespace XboxOwnershipFilter
             window.MinHeight = 560;
             window.Owner = PlayniteApi.Dialogs.GetCurrentAppWindow();
             window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner;
-            window.ShowDialog();
+            ShowAndReturnFocus(window);
         }
 
         /// <summary>
@@ -344,6 +375,11 @@ namespace XboxOwnershipFilter
                 Detail = $"Your Microsoft account holds {detection.Entries.Count} entitlement(s). "
                          + $"The remaining {xboxGames.Count - matched} library entries appear to be Game Pass.",
                 Breakdown = BuildBreakdown(detection),
+                Incomplete = detection.IsComplete ? string.Empty
+                    : $"This run was incomplete ({detection.CatalogFailures} lookup(s) failed"
+                      + (detection.HitPageLimit ? ", page limit reached" : string.Empty)
+                      + "). The previous detection snapshot was kept, so nothing was lost; "
+                      + "run detection again when the connection is stable.",
                 Caveat = detection.CountByReason.ContainsKey(OwnershipReason.LicenceGrant)
                     ? "If any of these look wrong, tick or untick the game in the manager and that "
                       + "choice will stick through future runs. The detection report lists the SKU, "
@@ -366,7 +402,7 @@ namespace XboxOwnershipFilter
             window.ResizeMode = System.Windows.ResizeMode.NoResize;
             window.Owner = PlayniteApi.Dialogs.GetCurrentAppWindow();
             window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner;
-            window.ShowDialog();
+            ShowAndReturnFocus(window);
 
             if (vm.Choice == DetectionChoice.Later)
             {
@@ -410,6 +446,7 @@ namespace XboxOwnershipFilter
                 OwnershipReason.Purchased,
                 OwnershipReason.BundleComponent,
                 OwnershipReason.FreeToPlay,
+                OwnershipReason.Delisted,
                 OwnershipReason.AddOnOwner,
                 OwnershipReason.LicenceGrant,
                 OwnershipReason.Demo,
@@ -421,6 +458,7 @@ namespace XboxOwnershipFilter
                 { OwnershipReason.Purchased, "Bought outright" },
                 { OwnershipReason.BundleComponent, "Included in something you bought" },
                 { OwnershipReason.FreeToPlay, "Free to play" },
+                { OwnershipReason.Delisted, "No longer sold (assumed owned)" },
                 { OwnershipReason.AddOnOwner, "You own add-ons for it" },
                 { OwnershipReason.LicenceGrant, "Games with Gold or promotional" },
                 { OwnershipReason.Demo, "Demo, beta, or trial" },
@@ -433,6 +471,7 @@ namespace XboxOwnershipFilter
                 { OwnershipReason.Purchased, true },
                 { OwnershipReason.BundleComponent, opts.CountBundleComponents },
                 { OwnershipReason.FreeToPlay, opts.CountFreeToPlay },
+                { OwnershipReason.Delisted, true },
                 { OwnershipReason.AddOnOwner, opts.CountAddOnOwnership },
                 { OwnershipReason.LicenceGrant, opts.CountLicenceGrants },
                 { OwnershipReason.Demo, opts.CountDemos },
@@ -465,6 +504,235 @@ namespace XboxOwnershipFilter
         {
             OpenReport(audit.DetectionFilePath,
                 "No detection report yet. Run detection first.");
+        }
+
+        /// <summary>
+        /// Runs the classification engine against a user-supplied CSV: no sign-in, no
+        /// network, no state or library changes. Exists so rule changes and other people's
+        /// bug reports can be tested in seconds against manufactured data instead of live
+        /// detection against one account.
+        /// </summary>
+        public void SimulateFromCsv()
+        {
+            var path = PlayniteApi.Dialogs.SelectFile("CSV files|*.csv");
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            try
+            {
+                var output = DetectionSimulator.Run(
+                    path, settingsViewModel.Settings.DetectionOptions.Clone());
+
+                OpenReport(output, "The simulation produced no output file.");
+            }
+            catch (Exception e)
+            {
+                logger.Error(e, "Simulation failed.");
+                PlayniteApi.Dialogs.ShowErrorMessage(
+                    "Simulation failed: " + e.Message, "Xbox Ownership Filter");
+            }
+        }
+
+        /// <summary>
+        /// Discards the in-memory Store token. The next detection run signs back in without
+        /// asking, because Microsoft still has a session and the browser still has its
+        /// cookies. Useful for switching accounts on a shared machine only in combination
+        /// with the fuller option below.
+        /// </summary>
+        /// <summary>
+        /// Opens Advanced as its own window rather than an expander. Inline, it doubled the
+        /// height of a header whose settings are touched once and then left alone, at the
+        /// expense of the game list underneath.
+        /// </summary>
+        /// <summary>
+        /// Hands focus back to Playnite when a plugin window closes. Without it the desktop
+        /// picks whatever was behind, which after a few dialogs means the user has to go
+        /// looking for the window they were working in.
+        /// </summary>
+        private void ShowAndReturnFocus(System.Windows.Window window)
+        {
+            window.ShowDialog();
+
+            try
+            {
+                var main = PlayniteApi.Dialogs.GetCurrentAppWindow();
+                if (main != null)
+                {
+                    main.Activate();
+                }
+            }
+            catch (Exception e)
+            {
+                logger.Error(e, "Could not return focus to Playnite.");
+            }
+        }
+
+        public void OpenAdvancedWindow(object dataContext, System.Windows.Window owner)
+        {
+            var window = PlayniteApi.Dialogs.CreateWindow(new WindowCreationOptions
+            {
+                ShowMinimizeButton = false,
+                ShowMaximizeButton = false,
+                ShowCloseButton = true
+            });
+
+            window.Title = "Xbox Ownership Filter: advanced";
+            window.Content = new AdvancedView { DataContext = dataContext };
+            window.DataContext = dataContext;
+            window.Width = 560;
+            window.Height = 460;
+            window.MinWidth = 440;
+            window.MinHeight = 320;
+            window.Owner = owner ?? PlayniteApi.Dialogs.GetCurrentAppWindow();
+            window.WindowStartupLocation = System.Windows.WindowStartupLocation.CenterOwner;
+            window.ShowDialog();
+
+            // Back to the manager rather than Playnite: the manager is still open behind it.
+            if (owner != null)
+            {
+                owner.Activate();
+            }
+        }
+
+        public void SignOut()
+        {
+            var hadTicket = storeClient.HasTicket;
+            storeClient.ClearTicket();
+
+            if (!hadTicket)
+            {
+                PlayniteApi.Dialogs.ShowMessage(
+                    "There was no active sign-in to discard. The token only lives in memory, "
+                    + "so it is already gone whenever Playnite restarts.\n\n"
+                    + "Microsoft may still remember the account, which is why detection can "
+                    + "reconnect without prompting. Use \"Sign out and forget account\" to "
+                    + "clear that as well.",
+                    "Xbox Ownership Filter");
+                return;
+            }
+
+            PlayniteApi.Dialogs.ShowMessage(
+                "The access token was discarded.\n\n"
+                + "Microsoft still remembers this sign-in, so the next detection run will "
+                + "reconnect without prompting. To be asked for an account again, use "
+                + "\"Sign out and forget account\".\n\n"
+                + "Your detection results and ownership list are untouched.",
+                "Xbox Ownership Filter");
+        }
+
+        /// <summary>
+        /// Ends the session at Microsoft's end as well as locally.
+        ///
+        /// Deleting cookies alone leaves the account chooser still offering the account,
+        /// because the server remembers the session; visiting Microsoft's sign-out endpoint is
+        /// what actually ends it. Both are needed, and the order matters: sign out first,
+        /// because that request needs the cookies it is about to invalidate.
+        /// </summary>
+        public void SignOutAndForget()
+        {
+            var confirm = PlayniteApi.Dialogs.ShowMessage(
+                "Sign out of Microsoft in Playnite and forget this account?\n\n"
+                + "The next detection run will ask which account to use. This affects only "
+                + "this plugin's sign-in; your detection results and ownership list are "
+                + "untouched, and your Xbox library plugin is unaffected.",
+                "Xbox Ownership Filter",
+                System.Windows.MessageBoxButton.YesNo);
+
+            if (confirm != System.Windows.MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            storeClient.ClearTicket();
+
+            Exception failure = null;
+
+            // Off the UI thread. NavigateAndWait blocks until the page loads, and the browser
+            // needs the UI thread to get there, so calling it directly from the manager window
+            // meant the work silently never happened.
+            PlayniteApi.Dialogs.ActivateGlobalProgress(progress =>
+            {
+                try
+                {
+                    progress.Text = "Signing out of Microsoft...";
+
+                    using (var view = PlayniteApi.WebViews.CreateOffscreenView())
+                    {
+                        // Load a page from the sign-in domain first. Until the browser has
+                        // been somewhere, there is no cookie store to sign out of or clear,
+                        // which is why this did nothing when run before any detection.
+                        try
+                        {
+                            view.NavigateAndWait("https://login.live.com/");
+                        }
+                        catch (Exception e)
+                        {
+                            logger.Error(e, "Could not open the sign-in domain before signing out.");
+                        }
+
+                        try
+                        {
+                            view.NavigateAndWait(XboxStoreClient.LogoutUrl);
+                        }
+                        catch (Exception e)
+                        {
+                            logger.Error(e, "Microsoft sign-out endpoint could not be reached.");
+                        }
+
+                        progress.Text = "Clearing sign-in data...";
+
+                        var domains = new[]
+                        {
+                            "login.live.com",
+                            ".live.com",
+                            "live.com",
+                            "account.live.com",
+                            "account.microsoft.com",
+                            "login.microsoftonline.com",
+                            "login.microsoft.com",
+                            ".microsoft.com",
+                            "microsoft.com",
+                            "msauth.net",
+                            "msftauth.net",
+                            "xboxlive.com",
+                            ".xboxlive.com",
+                        };
+
+                        foreach (var domain in domains)
+                        {
+                            try
+                            {
+                                view.DeleteDomainCookies(domain);
+                            }
+                            catch (Exception e)
+                            {
+                                logger.Error(e, $"Could not clear cookies for {domain}.");
+                            }
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+            }, new GlobalProgressOptions("Signing out...", false) { IsIndeterminate = true });
+
+            if (failure == null)
+            {
+                PlayniteApi.Dialogs.ShowMessage(
+                    "Signed out and account forgotten. The next detection run will ask which "
+                    + "account to use.\n\nYour detection results and ownership list are untouched.",
+                    "Xbox Ownership Filter");
+                return;
+            }
+
+            logger.Error(failure, "Full sign-out failed.");
+            PlayniteApi.Dialogs.ShowErrorMessage(
+                "The token was discarded, but the browser session could not be fully cleared. "
+                + "See the log for details.",
+                "Xbox Ownership Filter");
         }
 
         public void OpenUnmatchedReport()

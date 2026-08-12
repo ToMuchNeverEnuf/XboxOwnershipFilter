@@ -26,6 +26,22 @@ namespace XboxOwnershipFilter.Models
         /// <summary>Options the run was made with, recorded so the result can be explained.</summary>
         public DetectionOptions Options { get; set; } = new DetectionOptions();
 
+        /// <summary>Pagination stopped at the safety cap, so entitlements are missing.</summary>
+        public bool HitPageLimit { get; set; }
+
+        /// <summary>Products whose catalog lookup failed outright, leaving no facts.</summary>
+        public int CatalogFailures { get; set; }
+
+        /// <summary>
+        /// Whether this run saw everything it asked for. An incomplete run must never replace
+        /// a previous good snapshot, because a transient network failure would otherwise turn
+        /// into games silently reclassified as not owned.
+        /// </summary>
+        public bool IsComplete
+        {
+            get { return !HitPageLimit && CatalogFailures == 0; }
+        }
+
         public Dictionary<OwnershipReason, int> CountByReason { get; }
             = new Dictionary<OwnershipReason, int>();
 

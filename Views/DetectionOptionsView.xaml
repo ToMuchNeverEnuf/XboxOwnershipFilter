@@ -34,9 +34,9 @@
                    Text="Free games stay playable whether or not an entitlement exists, so they are not Game Pass access." />
 
         <CheckBox IsChecked="{Binding Options.CountAddOnOwnership}"
-                  Content="Games you own add-ons or another edition for" />
+                  Content="Treat owned add-ons or another edition as owning the game" />
         <TextBlock Style="{StaticResource Dim}"
-                   Text="Editions fragment badly. Owning six DLC packs for a game whose library entry is a different edition produces no direct match, but the add-ons name their parent game." />
+                   Text="Catches games whose library entry is a different edition of something you bought. Off by default because it cuts both ways: DLC bought for a game you only access through Game Pass would mark that game owned too." />
 
         <CheckBox IsChecked="{Binding Options.CountLicenceGrants}"
                   Content="Games with Gold and promotional giveaways" />

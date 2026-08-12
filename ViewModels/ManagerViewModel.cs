@@ -33,8 +33,25 @@ namespace XboxOwnershipFilter.ViewModels
         /// <summary>Detection found an entitlement matching this entry.</summary>
         public bool IsDetected { get; set; }
 
+        private bool isVetoed;
+
         /// <summary>The user has explicitly said they do not own this, overriding detection.</summary>
-        public bool IsVetoed { get; set; }
+        public bool IsVetoed
+        {
+            get { return isVetoed; }
+            set
+            {
+                SetValue(ref isVetoed, value);
+                OnPropertyChanged(nameof(Category));
+                OnPropertyChanged(nameof(CategoryLabel));
+                OnPropertyChanged(nameof(SourceLabel));
+                OnPropertyChanged(nameof(ReasonLabel));
+                OnPropertyChanged(nameof(EffectiveOwned));
+            }
+        }
+
+        /// <summary>Whether the last detection run examined this entry at all.</summary>
+        public bool WasEvaluated { get; set; }
 
         /// <summary>Why detection reached its verdict, when detection has an opinion.</summary>
         public string DetectedReason { get; set; }
@@ -47,7 +64,8 @@ namespace XboxOwnershipFilter.ViewModels
 
                 if (string.IsNullOrEmpty(DetectedReason))
                 {
-                    return IsOwned ? "Marked by you" : "Game Pass";
+                    if (IsOwned) { return "Marked by you"; }
+                    return WasEvaluated ? "No entitlement" : "Not checked yet";
                 }
 
                 switch (DetectedReason)
@@ -57,6 +75,7 @@ namespace XboxOwnershipFilter.ViewModels
                     case "FreeToPlay": return "Free to play";
                     case "AddOnOwner": return "You own add-ons";
                     case "LicenceGrant": return "Gold or promo";
+                    case "Delisted": return "No longer sold";
                     case "Demo": return "Demo or trial";
                     case "Inactive": return "Expired";
                     default: return DetectedReason;
@@ -83,9 +102,9 @@ namespace XboxOwnershipFilter.ViewModels
             : PlayabilityCategory.OwnedPc;
 
         public string CategoryLabel =>
-            Category == PlayabilityCategory.OwnedPc ? "Owned, PC"
-            : Category == PlayabilityCategory.OwnedConsole ? "Owned, console"
-            : "Game Pass";
+            Category == PlayabilityCategory.OwnedPc ? "Owned and active"
+            : Category == PlayabilityCategory.OwnedConsole ? "Console only"
+            : "Not owned or Game Pass";
 
         public string SourceLabel
         {
@@ -95,9 +114,20 @@ namespace XboxOwnershipFilter.ViewModels
                 if (IsOwned && IsDetected) { return "Both"; }
                 if (IsOwned) { return "You"; }
                 if (IsDetected) { return AutoDetectionOn ? "Detected" : "Detected (off)"; }
-                return "";
+
+                // A game with no entitlement and a game that arrived after the last run both
+                // fail to match, and telling them apart is the difference between a verdict
+                // and a gap.
+                return WasEvaluated ? "Checked, no" : "Not checked";
             }
         }
+
+        /// <summary>
+        /// True only while the list is being populated. Without it, assigning IsOwned during
+        /// load runs the same side effects as a user click, and loading a library where
+        /// detection supplies the ownership silently vetoed every game in it.
+        /// </summary>
+        internal bool IsLoading { get; set; }
 
         public bool IsOwned
         {
@@ -106,12 +136,25 @@ namespace XboxOwnershipFilter.ViewModels
             {
                 SetValue(ref isOwned, value);
 
-                // Ticking it back on clears any previous veto.
-                if (value)
+                if (IsLoading)
                 {
-                    IsVetoed = false;
+                    return;
                 }
 
+                // The veto moves now rather than at save time. Unticking a detected game used
+                // to leave EffectiveOwned true until the window was reopened, so the row kept
+                // saying "owned" and the colour never changed.
+                if (value)
+                {
+                    isVetoed = false;
+                }
+                else if (IsDetected)
+                {
+                    isVetoed = true;
+                }
+
+                OnPropertyChanged(nameof(IsVetoed));
+                OnPropertyChanged(nameof(Category));
                 OnPropertyChanged(nameof(CategoryLabel));
                 OnPropertyChanged(nameof(SourceLabel));
                 OnPropertyChanged(nameof(ReasonLabel));
@@ -207,20 +250,37 @@ namespace XboxOwnershipFilter.ViewModels
                 settings.AllowExclude = value;
                 plugin.SavePluginSettings(settings);
 
+                // The dropdowns bind to the objects in AvailableActions, so rebuilding the
+                // list leaves each selection pointing at an object no longer in it, which
+                // renders as blank. Remember the chosen actions and re-select the equivalents
+                // afterwards.
+                var pc = OwnedPcChoice != null ? OwnedPcChoice.Value : FilterAction.Disabled;
+                var console = OwnedConsoleChoice != null ? OwnedConsoleChoice.Value : FilterAction.Disabled;
+                var notOwned = NotOwnedChoice != null ? NotOwnedChoice.Value : FilterAction.Disabled;
+
                 BuildActionList();
 
                 // Anything already set to Exclude has to fall back, or the setting would be
                 // off while the behaviour stayed on.
                 if (!value)
                 {
-                    if (OwnedPcChoice != null && OwnedPcChoice.Value == FilterAction.Exclude) { OwnedPcChoice = AvailableActions[0]; }
-                    if (OwnedConsoleChoice != null && OwnedConsoleChoice.Value == FilterAction.Exclude) { OwnedConsoleChoice = AvailableActions[0]; }
-                    if (NotOwnedChoice != null && NotOwnedChoice.Value == FilterAction.Exclude) { NotOwnedChoice = AvailableActions[0]; }
+                    if (pc == FilterAction.Exclude) { pc = FilterAction.Disabled; }
+                    if (console == FilterAction.Exclude) { console = FilterAction.Disabled; }
+                    if (notOwned == FilterAction.Exclude) { notOwned = FilterAction.Disabled; }
                 }
+
+                OwnedPcChoice = ChoiceFor(pc);
+                OwnedConsoleChoice = ChoiceFor(console);
+                NotOwnedChoice = ChoiceFor(notOwned);
 
                 OnPropertyChanged();
                 RaiseActionChanged();
             }
+        }
+
+        private ActionChoice ChoiceFor(FilterAction action)
+        {
+            return AvailableActions.FirstOrDefault(x => x.Value == action) ?? AvailableActions[0];
         }
 
         public string MarketCode
@@ -283,6 +343,7 @@ namespace XboxOwnershipFilter.ViewModels
                 foreach (var row in AllGames)
                 {
                     row.AutoDetectionOn = value;
+                    row.Refresh(nameof(GameRow.Category));
                     row.Refresh(nameof(GameRow.CategoryLabel));
                     row.Refresh(nameof(GameRow.SourceLabel));
                     row.Refresh(nameof(GameRow.ReasonLabel));
@@ -316,6 +377,31 @@ namespace XboxOwnershipFilter.ViewModels
                 return $"{both} games are ticked by hand and also detected. If you did not tick "
                        + "that many yourself, an earlier version wrote detection results into your "
                        + "manual list. Reset: Manual ticks will clear it without touching your library.";
+            }
+        }
+
+        /// <summary>
+        /// Explains an empty console category. Detection can know about hundreds of owned
+        /// console titles while none appear here, because Playnite's Xbox plugin does not
+        /// import console games unless that option is switched on. Without this the category
+        /// looks broken rather than empty.
+        /// </summary>
+        public string ConsoleImportHint
+        {
+            get
+            {
+                var consoleOwned = store.State.Detected != null
+                    ? store.State.Detected.ConsoleTitleIds.Count : 0;
+
+                if (consoleOwned == 0 || AllGames.Any(g => g.IsConsoleOnly))
+                {
+                    return string.Empty;
+                }
+
+                return $"Detection found {consoleOwned} console title(s) you own, but none are in "
+                       + "this library. Playnite's Xbox integration only imports console games "
+                       + "when \"Import console games\" is enabled in its settings; until then "
+                       + "the console category stays empty.";
             }
         }
 
@@ -390,10 +476,113 @@ namespace XboxOwnershipFilter.ViewModels
             set => SetValue(ref selectedRestoreMode, value);
         }
 
+        /// <summary>
+        /// Column filters. "All" for each is the empty state; anything else narrows the list.
+        /// Together with the search box these answer questions the flat list cannot, such as
+        /// "show me only the console titles" or "only the ones I vetoed".
+        /// </summary>
+        public List<string> CategoryFilters { get; } = new List<string>
+        {
+            "All categories", "Owned and active", "Console only", "Not owned or Game Pass"
+        };
+
+        public List<string> SourceFilters { get; } = new List<string>
+        {
+            "All sources", "You", "Detected", "Both", "You said no", "Checked, no", "Not checked"
+        };
+
+        public List<string> ReasonFilters { get; } = new List<string>
+        {
+            "All reasons", "Bought", "In a bundle", "Free to play", "You own add-ons",
+            "No longer sold", "Gold or promo", "Demo or trial", "Marked by you",
+            "No entitlement", "Not checked yet"
+        };
+
+        private string categoryFilter = "All categories";
+        private string sourceFilter = "All sources";
+        private string reasonFilter = "All reasons";
+
+        public string CategoryFilter
+        {
+            get { return categoryFilter; }
+            set { SetValue(ref categoryFilter, value); ApplyLibraryFilter(); }
+        }
+
+        public string SourceFilter
+        {
+            get { return sourceFilter; }
+            set { SetValue(ref sourceFilter, value); ApplyLibraryFilter(); }
+        }
+
+        public string ReasonFilter
+        {
+            get { return reasonFilter; }
+            set { SetValue(ref reasonFilter, value); ApplyLibraryFilter(); }
+        }
+
+        public ICommand ClearFiltersCommand => new RelayCommand<object>(_ =>
+        {
+            categoryFilter = CategoryFilters[0];
+            sourceFilter = SourceFilters[0];
+            reasonFilter = ReasonFilters[0];
+            librarySearch = string.Empty;
+
+            OnPropertyChanged(nameof(CategoryFilter));
+            OnPropertyChanged(nameof(SourceFilter));
+            OnPropertyChanged(nameof(ReasonFilter));
+            OnPropertyChanged(nameof(LibrarySearch));
+            ApplyLibraryFilter();
+        });
+
+        public string FilterSummary
+        {
+            get
+            {
+                return VisibleGames.Count == AllGames.Count
+                    ? $"{AllGames.Count} games"
+                    : $"{VisibleGames.Count} of {AllGames.Count} games";
+            }
+        }
+
+        private void ApplyLibraryFilter()
+        {
+            var q = librarySearch?.Trim();
+
+            VisibleGames.Clear();
+
+            foreach (var row in AllGames)
+            {
+                if (!string.IsNullOrEmpty(q)
+                    && row.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                if (categoryFilter != CategoryFilters[0] && row.CategoryLabel != categoryFilter)
+                {
+                    continue;
+                }
+
+                if (sourceFilter != SourceFilters[0] && row.SourceLabel != sourceFilter)
+                {
+                    continue;
+                }
+
+                if (reasonFilter != ReasonFilters[0] && row.ReasonLabel != reasonFilter)
+                {
+                    continue;
+                }
+
+                VisibleGames.Add(row);
+            }
+
+            OnPropertyChanged(nameof(FilterSummary));
+        }
+
         public string LibrarySearch
         {
             get => librarySearch;
-            set { SetValue(ref librarySearch, value); Refilter(AllGames, VisibleGames, value, g => g.Name); }
+            set { SetValue(ref librarySearch, value); ApplyLibraryFilter(); }
         }
 
         public string OwnedSearch
@@ -485,6 +674,40 @@ namespace XboxOwnershipFilter.ViewModels
 
         public ICommand OpenUnmatchedReportCommand => new RelayCommand<object>(_ => plugin.OpenUnmatchedReport());
 
+        public ICommand SimulateCommand => new RelayCommand<object>(_ => plugin.SimulateFromCsv());
+
+        public ICommand SignOutCommand => new RelayCommand<object>(_ => plugin.SignOut());
+
+        public ICommand SignOutAndForgetCommand => new RelayCommand<object>(_ => plugin.SignOutAndForget());
+
+        public ICommand OpenAdvancedCommand => new RelayCommand<System.Windows.Window>(
+            owner => plugin.OpenAdvancedWindow(this, owner));
+
+        public ICommand CloseAdvancedCommand => new RelayCommand<System.Windows.Window>(window =>
+        {
+            if (window != null)
+            {
+                window.Close();
+            }
+        });
+
+        /// <summary>
+        /// Clears everything the plugin remembers about ownership in one action. Separate from
+        /// the individual resets because the combination is what someone wants when they have
+        /// lost track of which of the three layers is producing a result.
+        /// </summary>
+        public ICommand ResetAllCommand => new RelayCommand<object>(_ =>
+            Reset("Clear your vetoes, your manual ticks, and the detection result?",
+                  () =>
+                  {
+                      store.State.NotOwnedOverride.Clear();
+                      store.State.OwnedGameIds.Clear();
+                      store.State.Detected = new OwnershipSet();
+                      store.State.DetectedReasons.Clear();
+                      store.State.EvaluatedGameIds.Clear();
+                      store.State.LastDetectionUtc = DateTime.MinValue;
+                  }));
+
         public ICommand ResetVetoesCommand => new RelayCommand<object>(_ =>
             Reset("Clear every \"you said no\" override?",
                   () => store.State.NotOwnedOverride.Clear()));
@@ -498,14 +721,16 @@ namespace XboxOwnershipFilter.ViewModels
                   () =>
                   {
                       store.State.Detected = new OwnershipSet();
+                      store.State.DetectedReasons.Clear();
+                      store.State.EvaluatedGameIds.Clear();
                       store.State.LastDetectionUtc = DateTime.MinValue;
                   }));
 
         private void Reset(string question, Action mutate)
         {
             var answer = api.Dialogs.ShowMessage(
-                question + "\n\nThis does not change your library. Nothing is hidden, unhidden, "
-                + "or deleted until you press Save and apply.",
+                question + "\n\nThis takes effect immediately and does not need Save. Your "
+                + "library is not touched: nothing is hidden, unhidden, or deleted.",
                 "Reset", System.Windows.MessageBoxButton.YesNo);
 
             if (answer != System.Windows.MessageBoxResult.Yes)
@@ -516,12 +741,15 @@ namespace XboxOwnershipFilter.ViewModels
             mutate();
             store.Save();
 
+            // Reload from the freshly written state, so the rows on screen match what was
+            // saved rather than what was there a moment ago.
             LoadGames();
             LoadExclusions();
             OnPropertyChanged(nameof(SummaryText));
             OnPropertyChanged(nameof(CategoryHint));
             OnPropertyChanged(nameof(DetectionHint));
             OnPropertyChanged(nameof(ContaminationWarning));
+            OnPropertyChanged(nameof(ConsoleImportHint));
             OnPropertyChanged(nameof(OwnedTabHint));
         }
 
@@ -579,6 +807,7 @@ namespace XboxOwnershipFilter.ViewModels
                 var hours = game.Playtime / 3600d;
                 var row = new GameRow
                 {
+                    IsLoading = true,
                     GameId = game.GameId,
                     Name = game.Name,
                     IsHidden = game.Hidden,
@@ -586,6 +815,7 @@ namespace XboxOwnershipFilter.ViewModels
                     IsDetected = detected.Matches(game.GameId),
                     IsVetoed = store.State.NotOwnedOverride.Contains(game.GameId ?? string.Empty),
                     DetectedReason = LookupReason(game.GameId),
+                    WasEvaluated = store.State.EvaluatedGameIds.Contains(game.GameId ?? string.Empty),
                     AutoDetectionOn = settings.UseAutoDetection,
                     PlaytimeHours = hours,
                     PlaytimeDisplay = hours >= 1 ? $"{hours:0.#} h" : (game.Playtime > 0 ? "< 1 h" : "never"),
@@ -594,6 +824,9 @@ namespace XboxOwnershipFilter.ViewModels
                     // detection runs and made the two layers indistinguishable.
                     IsOwned = store.IsOwned(game.GameId)
                 };
+
+                // Loading is over; from here a change to IsOwned is a real user decision.
+                row.IsLoading = false;
 
                 // Rows are shared between tabs on purpose: unticking a game in the Owned tab
                 // updates it in the library tab too, since it is literally the same object.
@@ -619,7 +852,7 @@ namespace XboxOwnershipFilter.ViewModels
                 }
             }
 
-            Refilter(AllGames, VisibleGames, librarySearch, g => g.Name);
+            ApplyLibraryFilter();
             Refilter(AllOwned, VisibleOwned, ownedSearch, g => g.Name);
             Refilter(AllHidden, VisibleHidden, hiddenSearch, g => g.Name);
         }
@@ -671,9 +904,13 @@ namespace XboxOwnershipFilter.ViewModels
         }
 
         /// <summary>
-        /// Writes the tickboxes back. Unticking a game that detection claims is a deliberate
-        /// contradiction, so it is recorded as a veto rather than merely the absence of a
-        /// manual tick. Without that, detection would simply re-add it on the next run.
+        /// Writes the tickboxes back.
+        ///
+        /// The veto is read from the row rather than derived from it. Deriving it (any
+        /// unticked row that detection claims must be a veto) was wrong in the one case that
+        /// matters: the tickbox reflects the manual list alone, so when detection is supplying
+        /// the ownership every row looks unticked, and merely opening this window and pressing
+        /// Save vetoed the entire library. A veto now exists only where the user made one.
         /// </summary>
         private void PersistOwnedList()
         {
@@ -688,7 +925,7 @@ namespace XboxOwnershipFilter.ViewModels
                 {
                     store.UnmarkOwned(row.GameId);
 
-                    if (row.IsDetected)
+                    if (row.IsVetoed)
                     {
                         store.State.NotOwnedOverride.Add(row.GameId);
                     }
