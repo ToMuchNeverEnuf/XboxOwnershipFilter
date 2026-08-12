@@ -105,6 +105,10 @@ Playnite first, since it locks the output assembly.
 
 See BUILD.md for details.
 
+## License
+
+MIT. See LICENSE.
+
 ## Reporting problems
 
 Please include:
